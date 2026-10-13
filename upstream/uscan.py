@@ -25,14 +25,14 @@ import shutil
 import sys
 import tempfile
 
-from debmutate.watch import parse_watch_file
+from debmutate.watch import MissingVersion, WatchSyntaxError, parse_watch_file
 
 from ....errors import BzrError
 from ....transport import NoSuchFile
 from .... import osutils
 from ....trace import note, warning
 from . import UpstreamSource, PackageVersionNotPresent
-from ..util import export_with_nested
+from ..util import component_from_orig_tarball, export_with_nested
 
 
 class UScanError(BzrError):
@@ -233,13 +233,48 @@ class UScanSource(UpstreamSource):
                 "--check-dirname-level=0",
                 "--download",
                 "--destdir=%s" % container,
-                "--download-debversion=%s" % version,
             ]
             if self.skip_signatures:
                 args.append("--skip-signature")
-            text, r = _run_dehs_uscan(args, cwd=container)
-            _xml_report_extract_errors(text)
-            orig_files = _xml_report_extract_target_paths(text)
+            try:
+                with open(os.path.join(container, "debian", "watch")) as f:
+                    wf = parse_watch_file(f)
+            except (FileNotFoundError, MissingVersion, WatchSyntaxError, ValueError):
+                # Left to uscan to report
+                note("Unable to parse the watch file, not checking for components.")
+                wf = None
+            wanted = []
+            if wf is not None:
+                wanted = [
+                    entry.get_option("component")
+                    for entry in wf.entries
+                    if entry.has_option("component")
+                ]
+            debversion = ["--download-debversion=%s" % version]
+            if wanted:
+                # A component has its own version, so no option gets the newest of each
+                tries = [[], debversion, ["--download-version=%s" % version]]
+            else:
+                tries = [debversion]
+            for version_args in tries:
+                text, r = _run_dehs_uscan(args + version_args, cwd=container)
+                _xml_report_extract_errors(text)
+                orig_files = _xml_report_extract_target_paths(text)
+                found = set()
+                for path in orig_files:
+                    try:
+                        found.add(component_from_orig_tarball(path, package, version))
+                    except ValueError:
+                        pass
+                missing = [c for c in [None, *wanted] if c not in found]
+                if not wanted or not missing:
+                    break
+            else:
+                _xml_report_print_warnings(text)
+                raise UScanError(
+                    "no tarball of version %s for: %s"
+                    % (version, ", ".join(c or "main" for c in missing))
+                )
             if not orig_files:
                 for w in _xml_report_extract_warnings(text):
                     m = re.match(
@@ -290,7 +325,9 @@ def _xml_report_extract_target_paths(text):
 
     return [
         unescape(m.group(1).decode())
-        for m in re.finditer(b"<target-path>(.*)</target-path>", text)
+        for m in re.finditer(
+            b"<(?:component-)?target-path>(.*)</(?:component-)?target-path>", text
+        )
     ]
 
 
