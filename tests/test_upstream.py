@@ -49,6 +49,7 @@ from ..config import (
 from . import (
     LzmaFeature,
     XzFeature,
+    make_new_upstream_tarball,
     make_new_upstream_tarball_xz,
     TestCaseWithTransport,
 )
@@ -86,7 +87,9 @@ from ..upstream.pristinetar import (
     upstream_tag_version,
     GitPristineTarSource,
     BzrPristineTarSource,
+    commit_pristine_tar,
 )
+from .test_import_dsc import PristineTarFeature
 
 
 svn_plugin = ModuleAvailableFeature("breezy.plugins.svn.mapping")
@@ -1332,6 +1335,54 @@ upstream-tag = blah-%(version%~%-)s
                 ],
             )
         )
+
+    def test_fetch_tarballs_components_under_one_tag(self):
+        self.requireFeature(PristineTarFeature)
+        self.build_tree(
+            [
+                "unstable/lib/",
+                "unstable/lib/a",
+                "pkg-2.1/",
+                "pkg-2.1/lib/",
+                "pkg-2.1/lib/a",
+            ]
+        )
+        self.tree.add(["lib", "lib/a"])
+        main_revid = self.tree.commit("main tarball")
+        # gbp import-orig --component: one tag, each component in its directory
+        self.build_tree(
+            ["unstable/ext-lib/", "unstable/ext-lib/b", "ext-lib/", "ext-lib/b"]
+        )
+        self.tree.add(["ext-lib", "ext-lib/b"])
+        revid = self.tree.commit("upstream 2.1")
+        self.tree.branch.tags.set_tag("upstream/2.1", revid)
+        make_new_upstream_tarball("pkg-2.1", "pkg_2.1.orig.tar.gz")
+        make_new_upstream_tarball("ext-lib", "pkg_2.1.orig-ext-lib.tar.gz")
+        make_new_upstream_tarball("ext-lib", "pkg_2.1.orig-dropped.tar.gz")
+        make_new_upstream_tarball("ext-lib", "other_2.1.orig-lib.tar.gz")
+        committer = "Tester <tester@example.com>"
+        for tarball, tree_revid, path in [
+            ("pkg_2.1.orig.tar.gz", main_revid, ""),
+            ("pkg_2.1.orig-ext-lib.tar.gz", revid, "ext-lib"),
+            ("pkg_2.1.orig-dropped.tar.gz", revid, "ext-lib"),
+            ("other_2.1.orig-lib.tar.gz", revid, "ext-lib"),
+        ]:
+            revtree = self.tree.branch.repository.revision_tree(tree_revid)
+            tree_id = revtree._lookup_path(path)[2]
+            commit_pristine_tar("unstable", tarball, tree_id, committer)
+        source = GitPristineTarSource(
+            self.tree.branch, packaging_branch=self.tree.branch
+        )
+        target = os.path.abspath("target")
+        os.mkdir(target)
+        names = ["pkg_2.1.orig.tar.gz", "pkg_2.1.orig-ext-lib.tar.gz"]
+        self.assertEqual(
+            [os.path.join(target, name) for name in names],
+            source.fetch_tarballs("pkg", "2.1", target),
+        )
+        for name in names:
+            with open(name, "rb") as f:
+                self.assertFileEqual(f.read(), os.path.join(target, name))
 
 
 class BzrPristineTarSourceTests(TestCaseWithTransport):
