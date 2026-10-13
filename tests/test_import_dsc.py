@@ -21,6 +21,7 @@
 
 import os
 import shutil
+import subprocess
 import tarfile
 
 from debian.changelog import Version
@@ -2103,3 +2104,65 @@ package (1.0-1) UNRELEASED; urgency=low
             ]
         )
         get_changelog_from_source(self.db1.tree.basedir)
+
+
+class ComponentTarballTests(BuilddebTestCase):
+    """Tests for merging an upstream version with a component tarball."""
+
+    def make_tarball(self, name, files):
+        self.build_tree_contents(
+            [(name + "/",)] + [(name + "/" + f, c) for f, c in files]
+        )
+        with tarfile.open(name + ".tar.gz", "w:gz") as tf:
+            tf.add(name)
+        shutil.rmtree(name)
+        return os.path.abspath(name + ".tar.gz")
+
+    def test_git(self):
+        self.requireFeature(PristineTarFeature)
+        tree = self.make_branch_and_tree("work", format="git")
+        self.build_tree(["work/debian/"])
+        self.write_changelog(
+            self.make_changelog(version="0.1-1"), "work/debian/changelog"
+        )
+        tree.add(["debian/", "debian/changelog"])
+        tree.commit("packaging")
+        main = self.make_tarball("package_0.2.orig", [("a", b"main a\n")])
+        comp = self.make_tarball(
+            "package_0.2.orig-comp", [("a", b"comp a\n"), ("b", b"comp b\n")]
+        )
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        dbs = DistributionBranchSet()
+        dbs.add_branch(db)
+        tree.lock_write()
+        self.addCleanup(tree.unlock)
+        conflicts, imported = db.merge_upstream(
+            [(comp, "comp"), (main, None)],
+            "package",
+            "0.2",
+            None,
+            force_pristine_tar=True,
+            committer="Tester <tester@example.com>",
+        )
+        self.assertEqual([], list(conflicts))
+        tags = tree.branch.tags.get_tag_dict()
+        self.assertEqual(["upstream/0.2"], sorted(tags))
+        revid = tags["upstream/0.2"]
+        self.assertEqual(
+            [
+                (None, "upstream/0.2", revid, True, ""),
+                ("comp", "upstream/0.2", revid, True, "comp"),
+            ],
+            imported,
+        )
+        revtree = tree.branch.repository.revision_tree(revid)
+        self.assertEqual(b"comp a\n", revtree.get_file_text("comp/a"))
+        # One delta per tarball, each gives back its tarball
+        os.mkdir("out")
+        for path in [main, comp]:
+            out = os.path.join(self.test_dir, "out", os.path.basename(path))
+            subprocess.check_output(
+                ["pristine-tar", "checkout", out], cwd="work", stderr=subprocess.STDOUT
+            )
+            with open(path, "rb") as f:
+                self.assertFileEqual(f.read(), out)
