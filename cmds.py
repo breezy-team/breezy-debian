@@ -1483,7 +1483,7 @@ class cmd_import_upstream(Command):
         )
 
         # TODO: search for similarity etc.
-        branch, subpath = Branch.open_containing(".")
+        local_tree, branch, subpath = ControlDir.open_containing_tree_or_branch(".")
         if upstream_branch is None:
             upstream = None
             upstream_subpath = ""
@@ -1495,7 +1495,9 @@ class cmd_import_upstream(Command):
                 dir=branch.controldir.root_transport.clone("..").local_abspath(".")
             )
         )
-        db = DistributionBranch(branch, pristine_upstream_branch=branch)
+        db = DistributionBranch(
+            branch, pristine_upstream_branch=branch, tree=local_tree
+        )
         if db.pristine_upstream_source.has_version(None, version):
             raise BzrCommandError(gettext("Version %s is already present.") % version)
         tagged_versions = {}
