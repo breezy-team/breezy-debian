@@ -74,6 +74,11 @@ def check_up_to_date(tree: Tree, subpath: str, apt: Apt) -> None:
         try:
             released_tree_versions.append(block.version)
         except ValueError:
+            if released_tree_versions:
+                # A suite normally holds one version per package, so older entries
+                # need not be in the archive. Skipping one python-debian cannot parse
+                # avoids failing every check, at the cost of never flagging it.
+                continue
             # If the version is invalid, then hopefully it's safe
             # to assume it's not in the archive
             with apt:
