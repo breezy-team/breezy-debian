@@ -90,6 +90,17 @@ class PreviousVersionTagMissing(BzrError):
         super().__init__(version=version, tag_name=tag_name)
 
 
+class SubpathNotPresent(PackageVersionNotPresent):
+    _fmt = (
+        "Subpath %(subpath)s was not found in %(package)s %(version)s in %(upstream)s."
+    )
+
+    def __init__(self, package, version, upstream, subpath):
+        BzrError.__init__(
+            self, package=package, version=version, upstream=upstream, subpath=subpath
+        )
+
+
 def upstream_tag_to_version(tag_name, package=None):
     """Take a tag name and return the upstream version, or None."""
     if tag_name.endswith("-release"):
@@ -500,6 +511,7 @@ class UpstreamBranchSource(UpstreamSource):
             actual_branch=actual_branch,
             create_dist=create_dist,
             version_kind=version_kind,
+            subpath=subpath,
         )
 
     def version_as_revision(
@@ -662,6 +674,8 @@ class UpstreamBranchSource(UpstreamSource):
                 rev_tree = None
             if rev_tree is None:
                 rev_tree = self.upstream_branch.repository.revision_tree(revid)
+            if subpath and not rev_tree.has_filename(subpath):
+                raise SubpathNotPresent(package, version, self, subpath)
             if self.create_dist is not None:
                 with tempfile.TemporaryDirectory() as td:
                     fn = self.create_dist(
