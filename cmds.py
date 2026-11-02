@@ -1517,12 +1517,12 @@ class cmd_import_upstream(Command):
                 for parent in base_revisions.values():
                     upstream.repository.fetch(branch.repository, parent)
             db.extract_upstream_tree(
-                {comp: (revid, subpath) for comp, revid in base_revisions.items()},
+                {comp: (revid, "") for comp, revid in base_revisions.items()},
                 tempdir,
             )
             parents = {}
             for name, base_revid in base_revisions.items():
-                parents[name] = [(base_revid, subpath)]
+                parents[name] = [(base_revid, "")]
         else:
             parents = {}
             db.create_empty_upstream_tree(tempdir)
