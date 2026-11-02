@@ -1924,6 +1924,29 @@ class DistributionBranchTests(BuilddebTestCase):
         # And the file has the new id in our tree
         self.assertEqual(b"a-id", tree.path2id("a"))
 
+    def test_import_upstream_with_upstream_subpath(self):
+        self.requireFeature(PristineTarFeature)
+        upstream_tree = self.make_branch_and_tree("upstream")
+        self.build_tree(["upstream/sub/", "upstream/sub/a", "upstream/other"])
+        upstream_tree.add(["sub", "sub/a", "other"], ids=[b"sub-id", b"a-id", b"o-id"])
+        upstream_rev = upstream_tree.commit("one")
+        self.build_tree(["package-0.1/", "package-0.1/a"])
+        with tarfile.open("package_0.1.orig.tar.gz", "w:gz") as tf:
+            tf.add("package-0.1")
+        imported = self.db1.import_upstream(
+            "package-0.1",
+            "package",
+            "0.1",
+            {},
+            [(os.path.abspath("package_0.1.orig.tar.gz"), None, self.fake_md5_1)],
+            upstream_branch=upstream_tree.branch,
+            upstream_revisions={None: (upstream_rev, "sub")},
+        )
+        self.assertEqual("", imported[0][4])
+        revtree = self.up_tree1.branch.basis_tree()
+        self.assertEqual([upstream_rev], revtree.get_parent_ids())
+        self.assertEqual(b"a-id", revtree.path2id("a"))
+
     def test_merge_upstream_with_dash_in_version_number(self):
         tree = self.make_branch_and_tree("work")
         self.build_tree(["work/a"])
