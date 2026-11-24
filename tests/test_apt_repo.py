@@ -18,12 +18,14 @@
 #    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #
 
-from breezy.tests import TestCase
+import os
+
+from breezy.tests import TestCase, TestCaseInTempDir
 
 from debian.deb822 import Dsc
 
 
-from ..apt_repo import LocalApt, NoAptSources
+from ..apt_repo import LocalApt, NoAptSources, RemoteApt
 
 
 class MockSources:
@@ -200,3 +202,26 @@ class LocalAptTests(TestCase):
             ],
             list(src.iter_source_by_name("apackage")),
         )
+
+
+class RemoteAptTests(TestCaseInTempDir):
+    def test_nested_enter_keeps_one_root(self):
+        import apt_pkg
+
+        apt_pkg.init()
+        arch = apt_pkg.config.find("APT::Architecture")
+        for index in ["source/Sources", f"binary-{arch}/Packages"]:
+            path = os.path.join("repo/dists/sid/main", index)
+            os.makedirs(os.path.dirname(path))
+            self.build_tree_contents([(path, b"")])
+        # Without an Architectures field, apt also asks for the index of an
+        # architecture variant, such as amd64v3 on Ubuntu.
+        release = f"Architectures: {arch}\n"
+        self.build_tree_contents([("repo/dists/sid/Release", release.encode())])
+        remote = RemoteApt("file://" + os.path.abspath("repo"), "sid", ["main"])
+        with remote:
+            rootdir = remote._rootdir
+            with remote:
+                self.assertEqual(rootdir, remote._rootdir)
+            self.assertTrue(os.path.isdir(rootdir))
+        self.assertFalse(os.path.exists(rootdir))

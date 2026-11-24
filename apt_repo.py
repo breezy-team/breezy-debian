@@ -216,6 +216,7 @@ class RemoteApt(LocalApt):
         self.components = components
         self.key_path = key_path
         self._rootdir = None
+        self._depth = 0
 
     def __repr__(self):
         return "{}({!r}, distribution={!r}, components={!r}, key_path={!r})".format(
@@ -227,6 +228,11 @@ class RemoteApt(LocalApt):
         )
 
     def __enter__(self):
+        # check_up_to_date may enter an apt that is already entered, and the
+        # inner exit must not remove the root the outer one still uses.
+        if self._depth:
+            self._depth += 1
+            return self
         self._rootdir = tempfile.mkdtemp()
         aptdir = os.path.join(self._rootdir, "etc", "apt")
         os.makedirs(aptdir)
@@ -261,6 +267,7 @@ class RemoteApt(LocalApt):
             raise _convert_apt_pkg_error(e) from e
         self._set_dir()
         self.cache.update()
+        self._depth = 1
         return self
 
     def _set_dir(self):
@@ -273,7 +280,9 @@ class RemoteApt(LocalApt):
         self.apt_pkg.config.set("Dir", self._rootdir)
 
     def __exit__(self, exc_tp, exc_val, exc_tb):
-        shutil.rmtree(self._rootdir)
+        self._depth -= 1
+        if not self._depth:
+            shutil.rmtree(self._rootdir)
         return False
 
     @classmethod
