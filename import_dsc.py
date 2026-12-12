@@ -78,6 +78,7 @@ from .upstream.branch import (
     PreviousVersionTagMissing,
 )
 from .upstream.pristinetar import (
+    GitPristineTarSource,
     get_pristine_tar_source,
 )
 
@@ -1358,6 +1359,28 @@ class DistributionBranch:
                 raise VersionAlreadyImported(
                     version, tag_name=self.tag_of_version(version)
                 )
+            # On a first import, take the upstream branch from its gbp.conf
+            if (
+                self.tree is not None
+                and isinstance(self.pristine_upstream_source, GitPristineTarSource)
+                and not self.tree.has_filename("debian/gbp.conf")
+                and self.pristine_upstream_source.branch.last_revision()
+                == NULL_REVISION
+            ):
+                gbp_conf_path = os.path.join(
+                    extractor.extracted_debianised, "debian", "gbp.conf"
+                )
+                try:
+                    with open(gbp_conf_path, "rb") as f:
+                        gbp_conf = f.read()
+                except FileNotFoundError:
+                    pass
+                else:
+                    self.pristine_upstream_source = GitPristineTarSource.from_tree(
+                        self.tree,
+                        self.pristine_upstream_source.packaging_branch,
+                        gbp_conf=gbp_conf,
+                    )
             # TODO: check that the versions list is correctly ordered,
             # as some methods assume that, and it's not clear what
             # should happen if it isn't.
