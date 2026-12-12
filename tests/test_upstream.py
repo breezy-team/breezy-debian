@@ -1333,6 +1333,57 @@ upstream-tag = blah-%(version%~%-)s
             )
         )
 
+    def make_pristine_tar_branch(self, names):
+        pt_tree = self.make_branch_and_tree("pristine-tar", format="git")
+        self.build_tree_contents([("pristine-tar/" + name, b"x") for name in names])
+        pt_tree.add(names)
+        pt_tree.commit("pristine-tar data")
+        self.tree.controldir.push_branch(pt_tree.branch, name="pristine-tar")
+
+    def test_fetch_tarballs_components_under_one_tag(self):
+        # gbp import-orig --component keeps a single tag per version
+        revid1 = self.tree.commit("msg")
+        self.tree.branch.tags.set_tag("upstream/2.1", revid1)
+        self.make_pristine_tar_branch(
+            [
+                "pkg_2.1.orig.tar.gz.delta",
+                "pkg_2.1.orig.tar.gz.id",
+                "pkg_2.1.orig-ext-lib.tar.xz.delta",
+                "pkg_2.1.orig-ext-lib.tar.xz.id",
+            ]
+        )
+        fetched = []
+
+        def fetch_component_tarball(package, version, component, target_dir):
+            fetched.append(component)
+            return component
+
+        self.source.fetch_component_tarball = fetch_component_tarball
+        self.source.fetch_tarballs("pkg", "2.1", "target")
+        self.assertEqual([None, "ext-lib"], fetched)
+
+    def test_recreate_main_tree(self):
+        from dulwich.objects import Tree
+
+        self.build_tree(["unstable/a", "unstable/ext-lib/", "unstable/ext-lib/b"])
+        self.tree.add(["a", "ext-lib", "ext-lib/b"])
+        revid1 = self.tree.commit("msg")
+        self.tree.branch.tags.set_tag("upstream/2.1", revid1)
+        self.make_pristine_tar_branch(
+            ["pkg_2.1.orig.tar.gz.delta", "pkg_2.1.orig-ext-lib.tar.xz.delta"]
+        )
+        rev_tree = self.tree.branch.repository.revision_tree(revid1)
+        store = rev_tree.store
+        main_tree = Tree()
+        for entry in store[rev_tree.tree].iteritems():
+            if entry.path != b"ext-lib":
+                main_tree.add(entry.path, entry.mode, entry.sha)
+        self.assertNotIn(main_tree.id, store)
+        self.source._recreate_main_tree("pkg", "2.1", b"0" * 40 + b"\n")
+        self.assertNotIn(main_tree.id, store)
+        self.source._recreate_main_tree("pkg", "2.1", main_tree.id + b"\n")
+        self.assertIn(main_tree.id, store)
+
 
 class BzrPristineTarSourceTests(TestCaseWithTransport):
     def setUp(self):
