@@ -19,6 +19,7 @@
 
 """Tests for the upstream uscan module."""
 
+import os
 import tempfile
 
 from ....transport import NoSuchFile
@@ -32,6 +33,34 @@ from ..upstream.uscan import (
     _xml_report_extract_upstream_version,
     _xml_report_extract_warnings,
 )
+
+# Stand-in for uscan: the component is only found without a version option
+FAKE_USCAN = """#!/bin/sh
+dest=
+version=
+for arg in "$@"; do
+    case $arg in
+        --destdir=*) dest=${arg#--destdir=};;
+        --download-debversion=*|--download-version=*) version=1;;
+    esac
+done
+echo "$*" >> "%(log)s"
+echo "<dehs>"
+echo main > "$dest/foo_1.0.orig.tar.gz"
+echo "<target-path>$dest/foo_1.0.orig.tar.gz</target-path>"
+if [ -z "$version" ]; then
+    echo bar > "$dest/foo_1.0.orig-bar.tar.gz"
+    echo "<component id=\"bar\">"
+    echo "<component-target-path>$dest/foo_1.0.orig-bar.tar.gz</component-target-path>"
+    echo "</component>"
+fi
+echo "</dehs>"
+"""
+
+WATCH = """version=4
+https://example.com/foo-(.*).tar.gz
+opts="component=bar" https://example.com/bar-(.*).tar.gz ignore
+"""
 
 
 class UScanSourceTests(TestCaseWithTransport):
@@ -56,6 +85,35 @@ class UScanSourceTests(TestCaseWithTransport):
         self.tree.smart_add(["debian/watch"])
         with tempfile.TemporaryDirectory() as tmpdir:
             self.assertIsNot(src._export_file("watch", tmpdir), None)
+
+
+class UScanFetchTarballsTests(TestCaseWithTransport):
+    def test_component(self):
+        log = os.path.join(self.test_dir, "uscan.log")
+        self.build_tree(["bin/", "target/"])
+        with open("bin/uscan", "w") as f:
+            f.write(FAKE_USCAN % {"log": log})
+        os.chmod("bin/uscan", 0o755)
+        self.overrideEnv(
+            "PATH", os.path.join(self.test_dir, "bin") + ":" + os.environ["PATH"]
+        )
+        tree = self.make_branch_and_tree("tree")
+        self.build_tree_contents([("tree/debian/",), ("tree/debian/watch", WATCH)])
+        tree.smart_add(["tree/debian/watch"])
+        src = UScanSource(tree, "", False)
+        self.assertEqual(
+            ["target/foo_1.0.orig.tar.gz", "target/foo_1.0.orig-bar.tar.gz"],
+            src.fetch_tarballs("foo", "1.0", "target"),
+        )
+        with open(log) as f:
+            self.assertEqual(
+                [[]],
+                [
+                    [a for a in line.split() if a.startswith("--download-")]
+                    for line in f
+                ],
+            )
+        self.assertPathExists("target/foo_1.0.orig-bar.tar.gz")
 
 
 class UScanOutputParsingTests(TestCase):
