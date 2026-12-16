@@ -91,10 +91,14 @@ class UpstreamBranchAlreadyMerged(BzrError):
 
 
 class UpstreamAlreadyImported(BzrError):
-    _fmt = 'Upstream version "%(version)s" has already been imported (tag: %(tag)s).'
+    _fmt = 'Upstream version "%(version)s" has already been imported%(extra)s.'
 
-    def __init__(self, version, tag):
+    def __init__(self, version, tag=None):
         BzrError.__init__(self, version=str(version), tag=tag)
+        if tag is not None:
+            self.extra = f" (tag: {tag})"
+        else:
+            self.extra = ""
 
 
 class VersionAlreadyImported(BzrError):

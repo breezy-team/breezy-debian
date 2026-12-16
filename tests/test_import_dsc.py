@@ -39,6 +39,7 @@ from . import make_new_upstream_tarball_xz
 from ..import_dsc import (
     DistributionBranch,
     DistributionBranchSet,
+    UpstreamAlreadyImported,
     get_changelog_from_source,
 )
 from ..upstream.pristinetar import (
@@ -78,6 +79,18 @@ def revision_history(branch):
 def write_to_file(filename, contents):
     with open(filename, "wb") as f:
         f.write(contents)
+
+
+class UpstreamAlreadyImportedTests(tests.TestCase):
+    def test_str(self):
+        self.assertEqual(
+            'Upstream version "1.0" has already been imported (tag: v1.0).',
+            str(UpstreamAlreadyImported("1.0", "v1.0")),
+        )
+        self.assertEqual(
+            'Upstream version "1.0" has already been imported.',
+            str(UpstreamAlreadyImported("1.0")),
+        )
 
 
 class DistributionBranchTests(BuilddebTestCase):
