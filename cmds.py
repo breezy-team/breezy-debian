@@ -285,7 +285,10 @@ def _get_upstream_sources(
                     net_access=True,
                     consult_external_directory=False,
                 )
-                return guessed_upstream_metadata.get("Repository")
+                guessed_repo = guessed_upstream_metadata.get("Repository")
+                if guessed_repo is None:
+                    return None
+                return guessed_repo.value
     else:
         guess_upstream_url = None
 
@@ -1072,12 +1075,12 @@ class cmd_merge_upstream(Command):
                         consult_external_directory=False,
                     )
                     guessed_repo = guessed_upstream_metadata.get("Repository")
-                    if guessed_repo:
+                    if guessed_repo is not None:
                         note(
                             "Opening upstream-ontologist provided branch %s",
-                            guessed_repo,
+                            guessed_repo.value,
                         )
-                        upstream_branch = Branch.open(guessed_repo)
+                        upstream_branch = Branch.open(guessed_repo.value)
                     else:
                         upstream_branch = None
 
