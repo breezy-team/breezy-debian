@@ -2,6 +2,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
 
   * Fix AptSource to fall back to Checksums-Sha256 when Files field is
     absent from apt Sources index.
+  * Fix AssertionError in merge-upstream --guess-upstream-branch-url.
+    Closes: #1158182
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

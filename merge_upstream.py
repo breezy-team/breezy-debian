@@ -250,8 +250,14 @@ def get_upstream_branch_location(tree, subpath, config, trust_package=False):
             net_access=True,
             consult_external_directory=False,
         )
-        upstream_branch_location = guessed_upstream_metadata.get("Repository")
-        upstream_branch_browse = guessed_upstream_metadata.get("Repository-Browse")
+        guessed_repo = guessed_upstream_metadata.get("Repository")
+        upstream_branch_location = (
+            guessed_repo.value if guessed_repo is not None else None
+        )
+        guessed_browse = guessed_upstream_metadata.get("Repository-Browse")
+        upstream_branch_browse = (
+            guessed_browse.value if guessed_browse is not None else None
+        )
         if upstream_branch_location:
             note("Using upstream branch %s (guessed)", upstream_branch_location)
     if upstream_branch_browse is None and upstream_branch_location is not None:

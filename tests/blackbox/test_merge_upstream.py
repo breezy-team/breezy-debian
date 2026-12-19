@@ -24,6 +24,7 @@ from ..... import export
 
 from .. import (
     BuilddebTestCase,
+    ModuleAvailableFeature,
     SourcePackageBuilder,
 )
 from ...import_dsc import (
@@ -33,6 +34,8 @@ from ...import_dsc import (
 from ...util import (
     md5sum_filename,
 )
+
+UpstreamOntologistFeature = ModuleAvailableFeature("upstream_ontologist.guess")
 
 
 class Fixture:
@@ -284,6 +287,41 @@ class TestMergeUpstream(BuilddebTestCase):
             "Using distribution unstable\n"
             "brz: ERROR: --revision can only be used with a "
             "valid upstream branch\n",
+        )
+
+    def test_guess_upstream_branch_url(self):
+        self.requireFeature(UpstreamOntologistFeature)
+        upstream = self.make_upstream()
+        rel1 = self.release_upstream(upstream)
+        package = self.import_upstream(rel1, upstream)
+        self.build_tree_contents([(upstream.tree.abspath("newfile"), "new\n")])
+        upstream.tree.add(["newfile"])
+        upstream.tree.commit("add newfile")
+        rel2 = self.release_upstream(upstream)
+        upstream_url = upstream.tree.branch.user_url
+        with open(package.tree.abspath("debian/watch"), "w") as f:
+            f.write(f"version=4\nopts=mode=git {upstream_url} refs/tags/(.*)\n")
+        (out, err) = self.run_bzr(
+            [
+                "merge-upstream",
+                "--guess-upstream-branch-url",
+                "--version",
+                str(rel2.version),
+                os.path.abspath(rel2.tarball),
+            ],
+            working_dir=package.tree.basedir,
+        )
+        self.assertEqual(out, "")
+        self.assertEqual(
+            err,
+            "Using distribution unstable\n"
+            f"Opening upstream-ontologist provided branch {upstream_url}\n"
+            f"Using version string {rel2.version}.\n"
+            "No upstream upstream-revision format specified, "
+            f"trying tag:{rel2.version}\n"
+            "All changes applied successfully.\n"
+            "The new upstream version has been imported.\n"
+            "You should now review the changes and then commit.\n",
         )
 
     def test_hooks(self):
