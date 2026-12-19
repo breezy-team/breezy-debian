@@ -24,6 +24,7 @@ from ..... import export
 
 from .. import (
     BuilddebTestCase,
+    ModuleAvailableFeature,
     SourcePackageBuilder,
 )
 from ...import_dsc import (
@@ -33,6 +34,8 @@ from ...import_dsc import (
 from ...util import (
     md5sum_filename,
 )
+
+UpstreamOntologistFeature = ModuleAvailableFeature("upstream_ontologist.guess")
 
 
 class Fixture:
@@ -287,6 +290,7 @@ class TestMergeUpstream(BuilddebTestCase):
         )
 
     def test_guess_upstream_branch_url(self):
+        self.requireFeature(UpstreamOntologistFeature)
         upstream = self.make_upstream()
         rel1 = self.release_upstream(upstream)
         package = self.import_upstream(rel1, upstream)
