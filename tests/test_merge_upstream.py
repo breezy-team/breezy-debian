@@ -18,6 +18,8 @@
 #    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #
 
+import sys
+
 from debian.changelog import Changelog, Version
 
 from ....tests import (
@@ -26,7 +28,34 @@ from ....tests import (
 
 from ..merge_upstream import (
     changelog_add_new_version,
+    get_upstream_branch_location,
 )
+
+
+class _Config:
+    upstream_branch = "https://example.com/foo.git"
+    upstream_branch_browse = None
+
+
+class GetUpstreamBranchLocationTests(TestCaseWithTransport):
+    def _hide_module(self, name):
+        try:
+            old = sys.modules[name]
+        except KeyError:
+            self.addCleanup(sys.modules.pop, name, None)
+        else:
+            self.addCleanup(sys.modules.__setitem__, name, old)
+        # None makes the import system raise ImportError for the name.
+        sys.modules[name] = None
+
+    def test_configured_without_lintian_brush(self):
+        self._hide_module("lintian_brush")
+        self._hide_module("lintian_brush.vcs")
+        tree = self.make_branch_and_tree(".")
+        self.assertEqual(
+            ("https://example.com/foo.git", None),
+            get_upstream_branch_location(tree, "", _Config()),
+        )
 
 
 class ChangelogAddNewVersionTests(TestCaseWithTransport):

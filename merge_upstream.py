@@ -34,7 +34,7 @@ from debmutate.versions import new_package_version
 
 from ... import osutils
 from ...revision import NULL_REVISION
-from ...trace import note
+from ...trace import note, warning
 
 from .import_dsc import (
     DistributionBranch,
@@ -234,12 +234,19 @@ def get_tarballs(orig_dir, tree, package, version, locations):
 
 
 def get_upstream_branch_location(tree, subpath, config, trust_package=False):
-    from lintian_brush.vcs import sanitize_url as sanitize_vcs_url
-
     if config.upstream_branch is not None:
         note("Using upstream branch %s (from configuration)", config.upstream_branch)
         # TODO(jelmer): Make brz-debian sanitize the URL?
-        upstream_branch_location = sanitize_vcs_url(config.upstream_branch)
+        try:
+            from lintian_brush.vcs import sanitize_url as sanitize_vcs_url
+        except ImportError:
+            warning(
+                "Not sanitizing upstream branch URL, "
+                "since lintian-brush is not installed."
+            )
+            upstream_branch_location = config.upstream_branch
+        else:
+            upstream_branch_location = sanitize_vcs_url(config.upstream_branch)
         upstream_branch_browse = getattr(config, "upstream_branch_browse", None)
     else:
         from upstream_ontologist.guess import guess_upstream_metadata
