@@ -18,12 +18,15 @@
 #    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #
 
-from breezy.tests import TestCase
+import hashlib
+import os
+
+from breezy.tests import TestCase, TestCaseInTempDir, TestSkipped
 
 from debian.deb822 import Dsc
 
 
-from ..apt_repo import LocalApt, NoAptSources
+from ..apt_repo import LocalApt, NoAptSources, RemoteApt
 
 
 class MockSources:
@@ -200,3 +203,46 @@ class LocalAptTests(TestCase):
             ],
             list(src.iter_source_by_name("apackage")),
         )
+
+
+class RemoteAptTests(TestCaseInTempDir):
+    def make_repository(self):
+        try:
+            import apt_pkg
+        except ImportError as e:
+            raise TestSkipped("python-apt is not available") from e
+        apt_pkg.init()
+        arch = apt_pkg.get_architectures()[0]
+        indexes = [f"main/binary-{arch}/Packages", "main/source/Sources"]
+        for index in indexes:
+            path = os.path.join("repo", "dists", "sid", index)
+            os.makedirs(os.path.dirname(path))
+            with open(path, "w"):
+                pass
+        with open(os.path.join("repo", "dists", "sid", "Release"), "w") as f:
+            f.write("Suite: sid\nCodename: sid\nComponents: main\n")
+            f.write(f"Architectures: {arch}\n")
+            f.write("SHA256:\n")
+            for index in indexes:
+                f.write(f" {hashlib.sha256(b'').hexdigest()} 0 {index}\n")
+        return "file://" + os.path.abspath("repo")
+
+    def test_nested(self):
+        apt = RemoteApt(self.make_repository(), "sid", ["main"])
+        with apt:
+            rootdir = apt._rootdir
+            self.assertRaises(RuntimeError, apt.__enter__)
+            self.assertEqual(rootdir, apt._rootdir)
+            self.assertPathExists(rootdir)
+        self.assertPathDoesNotExist(rootdir)
+
+    def test_sequential_enter(self):
+        apt = RemoteApt(self.make_repository(), "sid", ["main"])
+        with apt:
+            first_rootdir = apt._rootdir
+            self.assertPathExists(first_rootdir)
+        self.assertPathDoesNotExist(first_rootdir)
+        with apt:
+            second_rootdir = apt._rootdir
+            self.assertPathExists(second_rootdir)
+        self.assertPathDoesNotExist(second_rootdir)
