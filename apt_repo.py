@@ -227,7 +227,18 @@ class RemoteApt(LocalApt):
         )
 
     def __enter__(self):
+        if self._rootdir is not None:
+            raise RuntimeError(f"{self!r} is already entered")
         self._rootdir = tempfile.mkdtemp()
+        try:
+            self._populate()
+        except BaseException:
+            shutil.rmtree(self._rootdir)
+            self._rootdir = None
+            raise
+        return self
+
+    def _populate(self):
         aptdir = os.path.join(self._rootdir, "etc", "apt")
         os.makedirs(aptdir)
         if self.key_path:
@@ -261,7 +272,6 @@ class RemoteApt(LocalApt):
             raise _convert_apt_pkg_error(e) from e
         self._set_dir()
         self.cache.update()
-        return self
 
     def _set_dir(self):
         try:
@@ -274,6 +284,7 @@ class RemoteApt(LocalApt):
 
     def __exit__(self, exc_tp, exc_val, exc_tb):
         shutil.rmtree(self._rootdir)
+        self._rootdir = None
         return False
 
     @classmethod
