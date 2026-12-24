@@ -29,6 +29,7 @@ from ....tests import (
 from ..upstream.uscan import (
     UScanSource,
     UScanError,
+    _xml_report_extract_target_paths,
     _xml_report_extract_upstream_version,
     _xml_report_extract_warnings,
 )
@@ -123,3 +124,22 @@ blahf =>
 </dehs>
 """
         self.assertRaises(UScanError, _xml_report_extract_upstream_version, text)
+
+    def test__xml_report_extract_target_paths(self):
+        text = b"""
+<dehs>
+<package>foo</package>
+<upstream-version>1.0</upstream-version>
+<target>foo_1.0.orig.tar.gz</target>
+<target-path>/out/foo_1.0.orig.tar.gz</target-path>
+<component id="bar">
+  <component-upstream-version>1.0</component-upstream-version>
+  <component-target>foo_1.0.orig-bar.tar.gz</component-target>
+  <component-target-path>/out/foo_1.0.orig-bar.tar.gz</component-target-path>
+</component>
+</dehs>
+"""
+        self.assertEqual(
+            ["/out/foo_1.0.orig.tar.gz", "/out/foo_1.0.orig-bar.tar.gz"],
+            _xml_report_extract_target_paths(text),
+        )

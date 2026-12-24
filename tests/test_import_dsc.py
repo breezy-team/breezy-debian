@@ -1797,6 +1797,99 @@ class DistributionBranchTests(BuilddebTestCase):
         )
         self.assertFalse(conflicts)
 
+    def merge_upstream_with_component(
+        self, format, tag_prefix, gbp_conf=False, upstream=False, **kwargs
+    ):
+        tree = self.make_branch_and_tree("work", format=format)
+        self.build_tree_contents(
+            [("work/a", "a1"), ("work/comp/",), ("work/comp/b", "b1")]
+        )
+        tree.add(["a", "comp", "comp/b"])
+        tree.branch.tags.set_tag(tag_prefix + "0.1", tree.commit("one"))
+        if upstream:
+            # An upstream branch has the main tarball's files only
+            upstream_tree = tree.controldir.sprout("upstream").open_workingtree()
+            self.build_tree_contents([("upstream/a", "a2")])
+            upstream_tree.remove(["comp"], keep_files=False)
+            kwargs["upstream_revisions"] = {None: (upstream_tree.commit("3"), "")}
+            kwargs["upstream_branch"] = upstream_tree.branch
+            self.addCleanup(upstream_tree.lock_read().unlock)
+            self.addCleanup(tree.lock_write().unlock)
+        self.build_tree(["work/debian/"])
+        self.write_changelog(
+            self.make_changelog(version="0.1-1"), "work/debian/changelog"
+        )
+        tree.add(["debian", "debian/changelog"])
+        if gbp_conf:
+            self.build_tree_contents([("work/debian/gbp.conf", "[DEFAULT]\n")])
+            tree.add(["debian/gbp.conf"])
+        tree.commit("two")
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        DistributionBranchSet().add_branch(db)
+        self.build_tree_contents(
+            [("foo-0.2/",), ("foo-0.2/a", "a2"), ("comp-0.2/",), ("comp-0.2/b", "b2")]
+        )
+        tarballs = []
+        for name, dirname, component in [
+            ("foo_0.2.orig.tar.gz", "foo-0.2", None),
+            ("foo_0.2.orig-comp.tar.gz", "comp-0.2", "comp"),
+        ]:
+            with tarfile.open(name, "w:gz") as tf:
+                tf.add(dirname)
+            tarballs.append((name, component))
+        conflicts, _ = db.merge_upstream(
+            tarballs,
+            "foo",
+            "0.2",
+            "0.1",
+            committer="J. Random <jrandom@example.com>",
+            **kwargs,
+        )
+        self.assertFalse(conflicts)
+        self.assertFileEqual("a2", "work/a")
+        self.assertFileEqual("b2", "work/comp/b")
+        self.assertPathDoesNotExist("work/b")
+        revid = tree.branch.tags.lookup_tag(tag_prefix + "0.2")
+        revtree = tree.branch.repository.revision_tree(revid)
+        with revtree.lock_read():
+            self.assertEqual(b"b2", revtree.get_file_text("comp/b"))
+        return tree
+
+    def test_merge_upstream_component(self):
+        self.requireFeature(PristineTarFeature)
+        tree = self.merge_upstream_with_component(None, "upstream-", upstream=True)
+        self.assertIn("upstream-0.2/comp", tree.branch.tags.get_tag_dict())
+
+    def test_merge_upstream_component_git(self):
+        tree = self.merge_upstream_with_component("git", "upstream/")
+        self.assertNotIn("upstream/0.2/comp", tree.branch.tags.get_tag_dict())
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        DistributionBranchSet().add_branch(db)
+        tarballs = [
+            ("foo_0.2.orig.tar.gz", None, None),
+            ("foo_0.2.orig-comp.tar.gz", "comp", None),
+        ]
+        db.get_parents_with_upstream(
+            "foo", Version("0.2-1"), [Version("0.2-1")], tarballs
+        )
+        self.assertNotContainsRe(self.get_log(), "lacks a tag")
+
+    def test_merge_upstream_component_gbp(self):
+        self.requireFeature(PristineTarFeature)
+        tree = self.merge_upstream_with_component(
+            "git", "upstream/", gbp_conf=True, force_pristine_tar=True
+        )
+        pristine_tar = tree.controldir.open_branch("pristine-tar")
+        self.assertEqual(
+            [
+                "foo_0.2.orig-comp.tar.gz.delta",
+                "foo_0.2.orig-comp.tar.gz.id",
+                "foo_0.2.orig.tar.gz.delta",
+                "foo_0.2.orig.tar.gz.id",
+            ],
+            sorted(p for p, *_ in pristine_tar.basis_tree().list_files()),
+        )
+
     def test_merge_upstream_initial_with_branch(self):
         """Verify we can go from normal branches to merge-upstream."""
         tree = self.make_branch_and_tree("work")

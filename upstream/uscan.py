@@ -289,8 +289,8 @@ def _xml_report_extract_target_paths(text):
     from xml.sax.saxutils import unescape
 
     return [
-        unescape(m.group(1).decode())
-        for m in re.finditer(b"<target-path>(.*)</target-path>", text)
+        unescape(m.group(2).decode())
+        for m in re.finditer(rb"<((?:component-)?target-path)>(.*)</\1>", text)
     ]
 
 

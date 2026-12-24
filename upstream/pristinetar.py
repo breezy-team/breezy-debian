@@ -294,6 +294,9 @@ def revision_pristine_tar_format(rev):
 class BasePristineTarSource(UpstreamSource):
     branch: Branch
 
+    # Whether each component tarball also gets a revision and tag of its own
+    component_revisions = True
+
     def _has_revision(self, revid, md5):
         raise NotImplementedError(self._has_revision)
 
@@ -751,6 +754,10 @@ class PristineTarDelta:
 class GitPristineTarSource(BasePristineTarSource):
     SUFFIXES = ["tar.gz", "tar.lzma", "tar.xz", "tar.bz2"]
 
+    # As gbp import-orig: git cannot hold a tag upstream/<version>/<component>
+    # next to upstream/<version>, so all tarballs share one commit and tag
+    component_revisions = False
+
     def __init__(
         self, branch, gbp_tag_format=None, pristine_tar=None, packaging_branch=None
     ):
@@ -928,6 +935,46 @@ class GitPristineTarSource(BasePristineTarSource):
                 builder.commit("Merge %s." % version)
 
         tree_id = revtree._lookup_path("")[2]
+        pristine_tar_imported = self._commit_pristine_tar(
+            tree, tarball, tree_id, force_pristine_tar, committer, reuse_existing
+        )
+        mutter(
+            "imported %s version %s component %r as revid %s, tagged %s",
+            package,
+            version,
+            component,
+            revid,
+            tag_name,
+        )
+        return tag_name, revid, pristine_tar_imported
+
+    def import_component_subdir(
+        self,
+        tree,
+        revid,
+        component,
+        tarball,
+        force_pristine_tar=False,
+        committer=None,
+        reuse_existing=True,
+    ):
+        """Store the pristine-tar data of a component tarball.
+
+        :param tree: Tree the main tarball was imported in
+        :param revid: Imported revision with the component in a subdirectory
+        :param component: Component name
+        :param tarball: Path of the component tarball
+        :return: Whether pristine-tar data was stored
+        """
+        revtree = tree.branch.repository.revision_tree(revid)
+        tree_id = revtree._lookup_path(component)[2]
+        return self._commit_pristine_tar(
+            tree, tarball, tree_id, force_pristine_tar, committer, reuse_existing
+        )
+
+    def _commit_pristine_tar(
+        self, tree, tarball, tree_id, force_pristine_tar, committer, reuse_existing
+    ):
         try:
             pristine_tar_branch = self.branch.controldir.open_branch(
                 name="pristine-tar"
@@ -944,32 +991,21 @@ class GitPristineTarSource(BasePristineTarSource):
                     "since there is no pristine-tar branch."
                 )
                 pristine_tar_branch = None
-        if pristine_tar_branch:
-            dest = self.branch.controldir.user_transport.local_abspath(".")
-            if committer is None:
-                cs = tree.branch.get_config_stack()
-                committer = cs.get("email")
-            try:
-                commit_pristine_tar(dest, tarball, tree_id, committer=committer)
-            except PristineTarDeltaExists:
-                if reuse_existing:
-                    note("Reusing existing tarball, since delta exists.")
-                    return tag_name, revid, True
-                raise
-            else:
-                note("Imported %s with pristine-tar.", os.path.basename(tarball))
-                pristine_tar_imported = True
-        else:
-            pristine_tar_imported = False
-        mutter(
-            "imported %s version %s component %r as revid %s, tagged %s",
-            package,
-            version,
-            component,
-            revid,
-            tag_name,
-        )
-        return tag_name, revid, pristine_tar_imported
+        if not pristine_tar_branch:
+            return False
+        dest = self.branch.controldir.user_transport.local_abspath(".")
+        if committer is None:
+            cs = tree.branch.get_config_stack()
+            committer = cs.get("email")
+        try:
+            commit_pristine_tar(dest, tarball, tree_id, committer=committer)
+        except PristineTarDeltaExists:
+            if reuse_existing:
+                note("Reusing existing tarball, since delta exists.")
+                return True
+            raise
+        note("Imported %s with pristine-tar.", os.path.basename(tarball))
+        return True
 
     def fetch_component_tarball(self, package, version, component, target_dir):
         note("Using pristine-tar to reconstruct %s/%s.", package, version)
