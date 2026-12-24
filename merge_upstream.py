@@ -35,6 +35,7 @@ from debmutate.versions import new_package_version
 from ... import osutils
 from ...revision import NULL_REVISION
 from ...trace import note, warning
+from ...transport import NoSuchFile
 
 from .import_dsc import (
     DistributionBranch,
@@ -233,6 +234,40 @@ def get_tarballs(orig_dir, tree, package, version, locations):
     return fetch_tarball(package, version, orig_dir, locations, v3)
 
 
+def _comparable_repository_url(url):
+    url = url.rstrip("/")
+    if url.endswith(".git"):
+        url = url[: -len(".git")]
+    return url.lower()
+
+
+def packaging_repository_urls(tree, subpath):
+    """Find the repositories that the package declares it is maintained in.
+
+    Returns:
+      set of repository URLs, in a form that can be compared with
+      is_packaging_repository
+    """
+    from debian.deb822 import Deb822
+    from debmutate.vcs import source_package_vcs, split_vcs_url
+
+    try:
+        with tree.get_file(os.path.join(subpath, "debian/control")) as f:
+            source = Deb822(f)
+    except NoSuchFile:
+        return set()
+    try:
+        vcs_type, vcs_url = source_package_vcs(source)
+    except KeyError:
+        return set()
+    return {_comparable_repository_url(split_vcs_url(vcs_url).url)}
+
+
+def is_packaging_repository(tree, subpath, url):
+    """Check whether a URL is that of the packaging repository."""
+    return _comparable_repository_url(url) in packaging_repository_urls(tree, subpath)
+
+
 def get_upstream_branch_location(tree, subpath, config, trust_package=False):
     if config.upstream_branch is not None:
         note("Using upstream branch %s (from configuration)", config.upstream_branch)
@@ -265,6 +300,18 @@ def get_upstream_branch_location(tree, subpath, config, trust_package=False):
         upstream_branch_browse = (
             guessed_browse.value if guessed_browse is not None else None
         )
+        if upstream_branch_location and is_packaging_repository(
+            tree, subpath, upstream_branch_location
+        ):
+            # The remotes of a packaging branch are among the things the
+            # guess is based on.
+            note(
+                "Ignoring guessed upstream branch %s, "
+                "which is the packaging repository",
+                upstream_branch_location,
+            )
+            upstream_branch_location = None
+            upstream_branch_browse = None
         if upstream_branch_location:
             note("Using upstream branch %s (guessed)", upstream_branch_location)
     if upstream_branch_browse is None and upstream_branch_location is not None:

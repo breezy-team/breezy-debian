@@ -29,6 +29,7 @@ from ....tests import (
 from ..merge_upstream import (
     changelog_add_new_version,
     get_upstream_branch_location,
+    is_packaging_repository,
 )
 
 
@@ -73,3 +74,63 @@ class ChangelogAddNewVersionTests(TestCaseWithTransport):
         self.assertEqual(cl._blocks[0].distributions, "UNRELEASED")
         self.assertEqual(cl._blocks[0].version, Version("1.0-1"))
         self.assertEqual([], list(tree.filter_unversioned_files(["debian/changelog"])))
+
+
+class _Datum:
+    def __init__(self, value):
+        self.value = value
+
+
+class _GuessingConfig:
+    upstream_branch = None
+
+
+class UpstreamBranchLocationTests(TestCaseWithTransport):
+    def make_tree(self, vcs_git):
+        tree = self.make_branch_and_tree(".")
+        control = "Source: foo\n"
+        if vcs_git is not None:
+            control += f"Vcs-Git: {vcs_git}\n"
+        self.build_tree_contents([("debian/",), ("debian/control", control)])
+        tree.add(["debian", "debian/control"])
+        return tree
+
+    def guess(self, repository):
+        import upstream_ontologist.guess
+
+        self.overrideAttr(
+            upstream_ontologist.guess,
+            "guess_upstream_metadata",
+            lambda *args, **kwargs: {"Repository": _Datum(repository)},
+        )
+
+    def test_is_packaging_repository(self):
+        tree = self.make_tree("https://salsa.debian.org/debian/foo.git -b debian/sid")
+        self.assertTrue(
+            is_packaging_repository(tree, "", "https://salsa.debian.org/debian/foo.git")
+        )
+        self.assertTrue(
+            is_packaging_repository(tree, "", "https://salsa.debian.org/debian/foo/")
+        )
+        self.assertFalse(
+            is_packaging_repository(tree, "", "https://github.com/example/foo")
+        )
+
+    def test_no_vcs_field(self):
+        tree = self.make_tree(None)
+        self.assertFalse(
+            is_packaging_repository(tree, "", "https://salsa.debian.org/debian/foo.git")
+        )
+
+    def test_guessed_packaging_repository(self):
+        tree = self.make_tree("https://salsa.debian.org/debian/foo.git")
+        self.guess("https://salsa.debian.org/debian/foo.git")
+        self.assertEqual(
+            (None, None), get_upstream_branch_location(tree, "", _GuessingConfig())
+        )
+
+    def test_guessed_upstream_repository(self):
+        tree = self.make_tree("https://salsa.debian.org/debian/foo.git")
+        self.guess("https://github.com/example/foo")
+        location, browse = get_upstream_branch_location(tree, "", _GuessingConfig())
+        self.assertEqual("https://github.com/example/foo", location)
