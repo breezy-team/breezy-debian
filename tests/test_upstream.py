@@ -814,6 +814,20 @@ class TestUpstreamBranchVersion(TestCase):
             ),
         )
 
+    def test_snapshot_after_untagged_tilde_version(self):
+        self.revhistory = [b"newrevid", b"oldrevid"]
+        self.assertEqual(
+            ("2.0~beta1+bzr2", "2.0~beta1+bzr2"),
+            _upstream_branch_version(
+                self.revhistory,
+                b"newrevid",
+                {b"oldrevid": ["1.9"]},
+                "bla",
+                "2.0~beta1",
+                self.get_suffix,
+            ),
+        )
+
 
 class TestUpstreamTagToVersion(TestCase):
     def test_prefix(self):
