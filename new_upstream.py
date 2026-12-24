@@ -105,6 +105,7 @@ from .util import (
     find_changelog,
     MissingChangelogError,
     control_files_in_root,
+    uses_debcargo,
     full_branch_url,
 )
 
@@ -1230,6 +1231,15 @@ def main(argv=None):
             report_fatal(
                 "control-files-in-root",
                 "control files live in root rather than debian/ (LarstIQ mode)",
+                transient=False,
+            )
+            return 1
+
+        if uses_debcargo(local_tree, subpath):
+            report_fatal(
+                "unsupported-debcargo-package",
+                "Package uses debcargo; "
+                "the upstream source is not kept in the packaging branch",
                 transient=False,
             )
             return 1
