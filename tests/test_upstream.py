@@ -78,6 +78,7 @@ from ..upstream.branch import (
     upstream_tag_to_version,
     upstream_version_add_revision,
     PreviousVersionTagMissing,
+    SubpathNotPresent,
 )
 from ..upstream.pristinetar import (
     is_upstream_tag,
@@ -601,6 +602,28 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
         self.assertRaises(
             PackageVersionNotPresent, source.version_as_revision, "foo", "2.1"
         )
+
+    def test_from_branch_subpath(self):
+        self.build_tree(["upstream/sub/", "upstream/sub/hello", "upstream/other"])
+        self.tree.add(["sub", "sub/hello", "other"])
+        revid = self.tree.commit("msg")
+        self.tree.branch.tags.set_tag("1.0", revid)
+        source = UpstreamBranchSource.from_branch(self.tree.branch, subpath="sub")
+        self.assertEqual((revid, "sub"), source.version_as_revision("foo", "1.0"))
+        os.mkdir("mydir")
+        [tarball] = source.fetch_tarballs("foo", "1.0", "mydir")
+        with tarfile.open(tarball) as tf:
+            self.assertEqual(["foo-1.0/hello"], tf.getnames())
+
+    def test_fetch_tarballs_missing_subpath(self):
+        self.tree.commit("msg")
+        self.tree.branch.tags.set_tag("1.0", self.tree.branch.last_revision())
+        source = UpstreamBranchSource.from_branch(self.tree.branch, subpath="sub")
+        os.mkdir("mydir")
+        e = self.assertRaises(
+            SubpathNotPresent, source.fetch_tarballs, "foo", "1.0", "mydir"
+        )
+        self.assertEqual("sub", e.subpath)
 
     def test_get_latest_version_no_random_access(self):
         local_repo = self.make_repository("local")
