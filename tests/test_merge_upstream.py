@@ -112,6 +112,11 @@ class UpstreamBranchLocationTests(TestCaseWithTransport):
         self.assertTrue(
             is_packaging_repository(tree, "", "https://salsa.debian.org/debian/foo/")
         )
+        self.assertTrue(
+            is_packaging_repository(
+                tree, "", "https://salsa.debian.org/debian/foo.git/.git"
+            )
+        )
         self.assertFalse(
             is_packaging_repository(tree, "", "https://github.com/example/foo")
         )
@@ -132,5 +137,5 @@ class UpstreamBranchLocationTests(TestCaseWithTransport):
     def test_guessed_upstream_repository(self):
         tree = self.make_tree("https://salsa.debian.org/debian/foo.git")
         self.guess("https://github.com/example/foo")
-        location, browse = get_upstream_branch_location(tree, "", _GuessingConfig())
+        location, _browse = get_upstream_branch_location(tree, "", _GuessingConfig())
         self.assertEqual("https://github.com/example/foo", location)

@@ -235,10 +235,13 @@ def get_tarballs(orig_dir, tree, package, version, locations):
 
 
 def _comparable_repository_url(url):
-    url = url.rstrip("/")
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url.lower()
+    # A clone URL may carry a ".git" suffix, and the control directory of a
+    # checkout made from it is at "<url>/.git".
+    while True:
+        stripped = url.rstrip("/").removesuffix(".git")
+        if stripped == url:
+            return url.lower()
+        url = stripped
 
 
 def packaging_repository_urls(tree, subpath):
@@ -257,7 +260,7 @@ def packaging_repository_urls(tree, subpath):
     except NoSuchFile:
         return set()
     try:
-        vcs_type, vcs_url = source_package_vcs(source)
+        _vcs_type, vcs_url = source_package_vcs(source)
     except KeyError:
         return set()
     return {_comparable_repository_url(split_vcs_url(vcs_url).url)}
