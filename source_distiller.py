@@ -22,6 +22,7 @@ from debian.changelog import Changelog
 import os
 import shutil
 import subprocess
+import tomllib
 import tempfile
 
 try:
@@ -234,6 +235,7 @@ class DebcargoDistiller(SourceDistiller):
         """
         from debmutate.debcargo import parse_debcargo_source_name
 
+        target = os.path.abspath(target)
         if os.path.exists(target):
             raise FileExists(target)
         with self.tree.get_file(
@@ -258,9 +260,7 @@ class DebcargoDistiller(SourceDistiller):
         except NoSuchFile:
             semver_suffix = False
         else:
-            from toml.decoder import loads as loads_toml
-
-            debcargo = loads_toml(debcargo_text.decode())
+            debcargo = tomllib.loads(debcargo_text.decode())
             semver_suffix = debcargo.get("semver_suffix")
         crate, crate_semver_version = parse_debcargo_source_name(package, semver_suffix)
         if "-" in crate:
@@ -287,7 +287,9 @@ class DebcargoDistiller(SourceDistiller):
                     target,
                     crate,
                 ]
-                + ([crate_version] if crate_version else [])
+                + ([crate_version] if crate_version else []),
+                # debcargo unpacks here and then moves the result.
+                cwd=os.path.dirname(target),
             )
         except subprocess.CalledProcessError as e:
             raise DebcargoError() from e

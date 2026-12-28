@@ -26,11 +26,13 @@ import ssl
 import tempfile
 import traceback
 from typing import Optional, Callable, Union
+from urllib.error import URLError
 
 from breezy.bzr import LineEndingError
 from breezy.git.remote import RemoteGitError
 import breezy.plugins.launchpad  # noqa: F401
 from breezy.workingtree import WorkingTree
+from breezy.workspace import check_clean_tree
 
 from debian.changelog import Version, ChangelogParseError
 
@@ -1122,6 +1124,63 @@ def report_fatal(
         logging.info("%s", hint)
 
 
+def update_debcargo_package(
+    tree: WorkingTree,
+    subpath: str,
+    committer: Optional[str],
+    debian_revision: Optional[str],
+) -> int:
+    from .debcargo import DebcargoUnsupported, NoNewCrateVersion, update_crate
+    from .source_distiller import DebcargoError
+
+    try:
+        check_clean_tree(tree, subpath=subpath)
+        update = update_crate(
+            tree, subpath, committer=committer, debian_revision=debian_revision
+        )
+    except UncommittedChanges as e:
+        report_fatal("uncommitted-changes", str(e), transient=False)
+        return 1
+    except DebcargoUnsupported as e:
+        report_fatal("unsupported-debcargo-package", str(e), transient=False)
+        return 1
+    except NoNewCrateVersion as e:
+        report_fatal(
+            "nothing-to-do", str(e), upstream_version=e.version, transient=False
+        )
+        return 1
+    except DebcargoError:
+        report_fatal(
+            "debcargo-failed",
+            "debcargo failed to run",
+            hint="Do the patches still apply?",
+            transient=False,
+        )
+        return 1
+    except URLError as e:
+        report_fatal("crates-io-unavailable", f"Unable to access crates.io: {e}")
+        return 1
+
+    description = f"Merged new upstream version {update.new_version}"
+    logging.info("%s (previous: %s)", description, update.old_version)
+    if os.environ.get("SVP_API") == "1":
+        with open(os.environ["SVP_RESULT"], "w") as f:
+            json.dump(
+                {
+                    "value": VALUE_MERGE["release"],
+                    "description": description,
+                    "commit-message": f"Merge new upstream release {update.new_version}",
+                    "context": {
+                        "old_upstream_version": update.old_version,
+                        "upstream_version": update.new_version,
+                    },
+                    "versions": versions_dict(),
+                },
+                f,
+            )
+    return 0
+
+
 def main(argv=None):
     import argparse
 
@@ -1236,13 +1295,16 @@ def main(argv=None):
             return 1
 
         if uses_debcargo(local_tree, subpath):
-            report_fatal(
-                "unsupported-debcargo-package",
-                "Package uses debcargo; "
-                "the upstream source is not kept in the packaging branch",
-                transient=False,
+            if args.import_only or args.snapshot or args.version_kind == "snapshot":
+                report_fatal(
+                    "unsupported-debcargo-package",
+                    "Package uses debcargo; only releases can be merged",
+                    transient=False,
+                )
+                return 1
+            return update_debcargo_package(
+                local_tree, subpath, committer, args.debian_revision
             )
-            return 1
 
         if args.dist_command:
 
