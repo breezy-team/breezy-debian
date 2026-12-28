@@ -528,6 +528,39 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
             [("2.9", "2.9"), ("2.10", "2.10")], source.get_recent_versions("foo", "1.0")
         )
 
+    def make_bioconductor_branch(self, name):
+        tree = self.make_branch_and_tree("bioc", format="git")
+        self.build_tree_contents(
+            [("bioc/DESCRIPTION", "Package: foo\nVersion: 1.2.0\nbiocViews: Software\n")]
+        )
+        tree.add("DESCRIPTION")
+        tree.commit("Start release")
+        branch = tree.controldir.create_branch(name=name)
+        branch.generate_revision_history(tree.last_revision())
+        return tree, branch
+
+    def test_bioconductor_release_branch(self):
+        tree, branch = self.make_bioconductor_branch("RELEASE_3_24")
+        source = UpstreamBranchSource(branch, version_kind="release")
+        self.assertEqual(("1.2.0", "1.2.0"), source.get_latest_version("foo", None))
+        self.assertEqual(
+            (tree.last_revision(), ""), source.version_as_revision("foo", "1.2.0")
+        )
+        self.assertEqual([("1.2.0", "1.2.0")], source.get_recent_versions("foo", "1.1.9"))
+        self.assertEqual([], source.get_recent_versions("foo", "1.2.0"))
+
+    def test_bioconductor_devel_branch(self):
+        _tree, branch = self.make_bioconductor_branch("devel")
+        source = UpstreamBranchSource(branch, version_kind="release")
+        self.assertEqual([], source.get_recent_versions("foo", None))
+
+    def test_release_branch_not_bioconductor(self):
+        tree, branch = self.make_bioconductor_branch("RELEASE_3_24")
+        self.build_tree_contents([("bioc/DESCRIPTION", "Package: foo\nVersion: 1.2.0\n")])
+        branch.generate_revision_history(tree.commit("No longer in Bioconductor"))
+        source = UpstreamBranchSource(branch, version_kind="release")
+        self.assertEqual([], source.get_recent_versions("foo", None))
+
     def test_get_recent_versions_previous_missing(self):
         revid1 = self.tree.commit("msg")
         self.tree.branch.tags.set_tag("1.0", revid1)
