@@ -25,9 +25,12 @@ import os
 from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
+from ....tests.features import ExecutableFeature
 from .. import debcargo
 from ..debcargo import index_path, mangle_version, newest_version
 from ..new_upstream import main
+
+quilt_feature = ExecutableFeature("quilt")
 
 CHANGELOG = b"""\
 rust-foo (0.1.0-1) unstable; urgency=medium
@@ -40,7 +43,13 @@ rust-foo (0.1.0-1) unstable; urgency=medium
 # Does what debcargo does to the overlay.
 FAKE_DEBCARGO = """\
 #!/bin/sh -e
-test "$1 $2 $4" = "package --config --directory"
+test "$2 $4" = "--config --directory"
+if [ "$1" = extract ]; then
+    mkdir "$5"
+    cp "$(dirname "$0")/../crate/"* "$5"
+    exit
+fi
+test "$1" = package
 debian=$(dirname "$3")
 echo "$6 $7" > "$debian/copyright.debcargo.hint"
 cat - "$debian/changelog" > "$debian/changelog.new" <<EOF
@@ -91,6 +100,8 @@ class DebcargoTests(TestCaseWithTransport):
         self.revid = self.tree.commit("Add foo")
         self.result_path = os.path.join(self.test_dir, "result.json")
         self.overrideEnv("SVP_API", "1")
+        self.overrideEnv("DEBFULLNAME", "Joe Example")
+        self.overrideEnv("DEBEMAIL", "joe@example.com")
         self.overrideEnv("SVP_RESULT", self.result_path)
         self.install_debcargo(FAKE_DEBCARGO)
         self.set_versions(["0.1.0", "0.2.0"])
@@ -160,6 +171,69 @@ class DebcargoTests(TestCaseWithTransport):
         self.assertResult(
             "nothing-to-do", "There is no newer version of foo than 0.1.0."
         )
+
+    def add_patches(self, patches, crate):
+        self.requireFeature(quilt_feature)
+        crate_dir = os.path.join(self.test_base_dir, "crate")
+        os.makedirs(crate_dir)
+        for name, contents in crate.items():
+            with open(os.path.join(crate_dir, name), "w") as f:
+                f.write(contents)
+        self.build_tree_contents(
+            [
+                ("debian/patches/",),
+                ("debian/patches/series", "".join(f"{name}\n" for name in patches)),
+            ]
+            + [(f"debian/patches/{name}", text) for name, text in patches.items()]
+        )
+        self.tree.smart_add(["debian"])
+        self.revid = self.tree.commit("Add patches")
+
+    def test_patches(self):
+        applies = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n"
+        fuzz = "--- a/b\n+++ b/b\n@@ -1,3 +1,3 @@\n x\n-old\n+new\n y\n"
+        merged = "--- a/c\n+++ b/c\n@@ -1 +1 @@\n-old\n+new\n"
+        self.add_patches(
+            {"applies.patch": applies, "fuzz.patch": fuzz, "merged.patch": merged},
+            {"a": "old\n", "b": "x\nold\nz\n", "c": "new\n"},
+        )
+        self.assertEqual(0, main([]))
+        self.assertFileEqual("applies.patch\nfuzz.patch\n", "debian/patches/series")
+        self.assertFileEqual(applies, "debian/patches/applies.patch")
+        self.assertFileEqual(fuzz.replace(" y\n", " z\n"), "debian/patches/fuzz.patch")
+        self.assertPathDoesNotExist("debian/patches/merged.patch")
+        with open("debian/changelog") as f:
+            self.assertEqual(
+                [
+                    "",
+                    "  * Package foo 0.2.0 from crates.io using debcargo 2.8.4",
+                    "  * Drop patch merged.patch, present upstream.",
+                    "",
+                ],
+                list(Changelog(f)[0].changes()),
+            )
+        self.assertFalse(self.tree.has_changes())
+        self.assertEqual(["result.json"], list(self.tree.unknowns()))
+
+    def test_only_patch_merged(self):
+        self.add_patches(
+            {"merged.patch": "--- a/c\n+++ b/c\n@@ -1 +1 @@\n-old\n+new\n"},
+            {"c": "new\n"},
+        )
+        self.assertEqual(0, main([]))
+        self.assertPathDoesNotExist("debian/patches")
+        self.assertFalse(self.tree.has_changes())
+
+    def test_patch_does_not_apply(self):
+        self.add_patches(
+            {"fix.patch": "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n"},
+            {"a": "different\n"},
+        )
+        self.assertEqual(1, main([]))
+        self.assertResult(
+            "quilt-patch-out-of-date", "Quilt patch fix.patch no longer applies"
+        )
+        self.assertFalse(self.tree.has_changes())
 
     def test_debcargo_fails(self):
         self.install_debcargo("#!/bin/sh\nexit 1\n")
