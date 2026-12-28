@@ -26,6 +26,7 @@ the crate when building the source package.
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -36,12 +37,22 @@ from debian.changelog import Version
 from debmutate.changelog import ChangelogEditor
 from debmutate.debcargo import parse_debcargo_source_name
 
+from breezy.plugins.quilt.wrapper import (
+    QuiltError,
+    quilt_delete,
+    quilt_unapplied,
+    run_quilt,
+)
+
 from ...errors import BzrError
 from ...workingtree import WorkingTree
+from .quilt_refresh import QuiltPatchDoesNotApply
 from .source_distiller import DebcargoError, cargo_translate_dashes
 from .util import find_changelog
 
 INDEX_URL = "https://index.crates.io/"
+
+PATCHES_DIR = "debian/patches"
 
 
 class DebcargoUnsupported(BzrError):
@@ -102,6 +113,82 @@ def newest_version(versions: Iterable[str], semver: Optional[str]) -> Optional[s
     return max(candidates, key=lambda v: Version(mangle_version(v)), default=None)
 
 
+def run_debcargo(
+    command: str, config_path: str, directory: str, crate: str, version: str
+) -> None:
+    try:
+        subprocess.check_call(
+            [
+                "debcargo",
+                command,
+                "--config",
+                config_path,
+                "--directory",
+                directory,
+                crate,
+                version,
+            ],
+            # debcargo unpacks here and then moves the result.
+            cwd=os.path.dirname(directory),
+        )
+    except subprocess.CalledProcessError as e:
+        raise DebcargoError() from e
+
+
+def refresh_patches(patches_path: str, source_dir: str) -> list[str]:
+    """Refresh patches that only apply with fuzz, which dpkg-source refuses.
+
+    Args:
+      patches_path: Directory with the patches; only changed if all is well
+      source_dir: Directory with the unpacked crate
+    Returns: names of the patches that were dropped, since they are upstream
+    Raises:
+      QuiltPatchDoesNotApply: if one of the patches doesn't apply
+    """
+    new_patches_path = os.path.join(source_dir, PATCHES_DIR)
+    shutil.copytree(patches_path, new_patches_path)
+    dropped = []
+    refreshed = []
+    for name in quilt_unapplied(source_dir, PATCHES_DIR):
+        try:
+            run_quilt(
+                ["push", "--fuzz=0", name],
+                working_dir=source_dir,
+                patches_dir=PATCHES_DIR,
+            )
+            continue
+        except QuiltError as e:
+            if e.stdout.rstrip().endswith("can be reverse-applied"):
+                quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
+                dropped.append(name)
+                continue
+        try:
+            run_quilt(["push", name], working_dir=source_dir, patches_dir=PATCHES_DIR)
+        except QuiltError as e:
+            raise QuiltPatchDoesNotApply(name, e) from e
+        run_quilt(
+            ["refresh", "-p", "ab", "--no-index"],
+            working_dir=source_dir,
+            patches_dir=PATCHES_DIR,
+        )
+        refreshed.append(name)
+
+    for name in refreshed:
+        shutil.copyfile(
+            os.path.join(new_patches_path, name), os.path.join(patches_path, name)
+        )
+    for name in dropped:
+        os.unlink(os.path.join(patches_path, name))
+    if dropped:
+        series_path = os.path.join(patches_path, "series")
+        shutil.copyfile(os.path.join(new_patches_path, "series"), series_path)
+        if os.path.getsize(series_path) == 0:
+            os.unlink(series_path)
+        if not os.listdir(patches_path):
+            os.rmdir(patches_path)
+    return dropped
+
+
 def update_crate(
     tree: WorkingTree,
     subpath: str = "",
@@ -131,27 +218,23 @@ def update_crate(
     ):
         raise NoNewCrateVersion(crate, old_version)
 
-    # This adds a changelog entry and updates the other generated files. It
-    # fails if the patches don't apply, even with fuzz.
-    # TODO(jelmer): Drop patches that have been applied upstream.
+    dropped: list[str] = []
+    patches_path = tree.abspath(os.path.join(debian_path, "patches"))
     with tempfile.TemporaryDirectory() as td:
-        try:
-            subprocess.check_call(
-                [
-                    "debcargo",
-                    "package",
-                    "--config",
-                    tree.abspath(config_path),
-                    "--directory",
-                    os.path.join(td, "package"),
-                    crate,
-                    new_version,
-                ],
-                # debcargo unpacks here and then moves the result.
-                cwd=td,
+        if os.path.exists(os.path.join(patches_path, "series")):
+            source_dir = os.path.join(td, "source")
+            run_debcargo(
+                "extract", tree.abspath(config_path), source_dir, crate, new_version
             )
-        except subprocess.CalledProcessError as e:
-            raise DebcargoError() from e
+            dropped = refresh_patches(patches_path, source_dir)
+        # This adds a changelog entry and updates the other generated files.
+        run_debcargo(
+            "package",
+            tree.abspath(config_path),
+            os.path.join(td, "package"),
+            crate,
+            new_version,
+        )
 
     with ChangelogEditor(
         tree.abspath(os.path.join(debian_path, "changelog"))
@@ -161,6 +244,8 @@ def update_crate(
         entry.distributions = "UNRELEASED"
         if debian_revision is not None:
             entry.version = Version(f"{mangle_version(new_version)}-{debian_revision}")
+        for name in dropped:
+            editor.add_entry([f"Drop patch {name}, present upstream."])
     tree.smart_add([tree.abspath(debian_path)])
     tree.commit(
         f"{crate}: New upstream release {new_version}.",

@@ -47,6 +47,7 @@ from breezy.errors import (
     NoRoundtrippingSupport,
     UncommittedChanges,
 )
+
 try:
     from breezy.transport import (
         FileExists,
@@ -1131,6 +1132,7 @@ def update_debcargo_package(
     debian_revision: Optional[str],
 ) -> int:
     from .debcargo import DebcargoUnsupported, NoNewCrateVersion, update_crate
+    from .quilt_refresh import QuiltPatchDoesNotApply
     from .source_distiller import DebcargoError
 
     try:
@@ -1149,13 +1151,15 @@ def update_debcargo_package(
             "nothing-to-do", str(e), upstream_version=e.version, transient=False
         )
         return 1
-    except DebcargoError:
+    except QuiltPatchDoesNotApply as e:
         report_fatal(
-            "debcargo-failed",
-            "debcargo failed to run",
-            hint="Do the patches still apply?",
+            "quilt-patch-out-of-date",
+            f"Quilt patch {e.patch_name} no longer applies",
             transient=False,
         )
+        return 1
+    except DebcargoError:
+        report_fatal("debcargo-failed", "debcargo failed to run", transient=False)
         return 1
     except URLError as e:
         report_fatal("crates-io-unavailable", f"Unable to access crates.io: {e}")
