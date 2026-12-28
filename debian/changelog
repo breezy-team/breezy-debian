@@ -6,6 +6,9 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     Closes: #1158182
   * check_up_to_date() expects the apt repository to be entered by the
     caller, rather than entering it itself.
+  * deb-new-upstream: Support packages that use debcargo.
+  * Fix building of packages that use debcargo without python3-toml
+    installed, or in a directory on another filesystem.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
