@@ -27,6 +27,7 @@ import tempfile
 from typing import Optional, Iterable
 
 from debian.changelog import Version
+from debian.deb822 import Deb822
 from debmutate.versions import (
     git_snapshot_data_from_version,
     get_snapshot_revision as _get_snapshot_revision,
@@ -121,6 +122,25 @@ def upstream_tag_to_version(tag_name, package=None):
     if len(parts) > 1 and all(p.isdigit() for p in parts[:-1]) and parts[-1].isalnum():
         return tag_name
     return None
+
+
+def bioconductor_release_version(name: Optional[str], tree: Tree) -> Optional[str]:
+    """Return the version of a package on a Bioconductor release branch.
+
+    Bioconductor has no tags; what is on e.g. RELEASE_3_24 is what's released.
+
+    Args:
+      name: Name of the branch
+      tree: Tree at the tip of the branch
+    """
+    if name is None or not re.fullmatch(r"RELEASE_\d+_\d+", name):
+        return None
+    if not tree.has_filename("DESCRIPTION"):
+        return None
+    description = Deb822(tree.get_file_text("DESCRIPTION"))
+    if "biocViews" not in description:
+        return None
+    return description["Version"]
 
 
 def _upstream_branch_version(
@@ -606,6 +626,21 @@ class UpstreamBranchSource(UpstreamSource):
         versions = []
         tags = self.upstream_branch.tags.get_tag_dict()
         with self.upstream_branch.repository.lock_read():
+            revid = self.upstream_branch.last_revision()
+            version = bioconductor_release_version(
+                self._actual_branch.name,
+                self.upstream_branch.repository.revision_tree(revid),
+            )
+            if version is not None:
+                mangled_version = debianize_upstream_version(version, package)
+                self.upstream_revision_map[mangled_version] = (
+                    f"revid:{revid.decode('utf-8')}"
+                )
+                if since_version is not None and Version(mangled_version) <= Version(
+                    str(since_version)
+                ):
+                    return []
+                return [(version, mangled_version)]
             graph = self.upstream_branch.repository.get_graph()
             if since_version is not None:
                 try:
@@ -720,6 +755,10 @@ class LazyUpstreamBranchSource(UpstreamBranchSource):
             self.upstream_revision_map = {}
         else:
             self.upstream_revision_map = upstream_revision_map
+
+    @property
+    def _actual_branch(self):
+        return self.upstream_branch
 
     @property
     def upstream_branch(self):
