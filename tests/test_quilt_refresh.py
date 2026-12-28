@@ -20,7 +20,7 @@
 
 from ....tests import TestCaseWithTransport
 from ....tests.features import ExecutableFeature
-from ..quilt_refresh import refresh_quilt_patches
+from ..quilt_refresh import QuiltPatchDoesNotApply, refresh_quilt_patches
 
 quilt_feature = ExecutableFeature("quilt")
 
@@ -46,6 +46,28 @@ OTHER_PATCH = """\
 @@ -1 +1 @@
 -b
 +c
+"""
+
+# Can be reverse-applied to DEPENDENCY, but only if quilt ignores the context.
+REMOVE_DEPENDENCY_PATCH = """\
+--- a/deps
++++ b/deps
+@@ -3,4 +3,2 @@
+ 
+-[dependencies.foo]
+-version = "6"
+ 
+"""
+
+DEPENDENCY = """\
+[dependencies.bar]
+version = "1"
+
+[dependencies.foo]
+version = "7"
+
+[dependencies.blah]
+version = "1"
 """
 
 
@@ -94,3 +116,19 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             refresh_quilt_patches(tree, committer="Joe Example <joe@example.com>")
         self.assertFileEqual("other.patch\n", "debian/patches/series")
         self.assertFalse(tree.has_filename("debian/patches/fix.patch"))
+
+    def test_reverse_applies_with_fuzz(self):
+        tree = self.make_tree({"fix.patch": REMOVE_DEPENDENCY_PATCH})
+        self.build_tree_contents([("deps", DEPENDENCY)])
+        tree.smart_add(["."])
+        revid = tree.commit("Add deps.", committer="Joe Example <joe@example.com>")
+        with tree.lock_write():
+            e = self.assertRaises(
+                QuiltPatchDoesNotApply,
+                refresh_quilt_patches,
+                tree,
+                committer="Joe Example <joe@example.com>",
+            )
+        self.assertEqual("fix.patch", e.patch_name)
+        self.assertEqual(revid, tree.last_revision())
+        self.assertFileEqual(REMOVE_DEPENDENCY_PATCH, "debian/patches/fix.patch")

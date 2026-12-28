@@ -30,6 +30,7 @@ from breezy.plugins.quilt.quilt import (
     QuiltError,
     QuiltPatches,
 )
+from breezy.plugins.quilt.wrapper import run_quilt
 
 
 class QuiltPatchPushFailure(Exception):
@@ -42,6 +43,24 @@ class QuiltPatchDoesNotApply(Exception):
     def __init__(self, patch_name, error_lines):
         self.patch_name = patch_name
         self.error_lines = error_lines
+
+
+def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
+    """Check whether a patch can be reverse-applied without any fuzz.
+
+    With fuzz, quilt also says so for e.g. a patch that removes something that
+    has changed since.
+    """
+    try:
+        run_quilt(
+            ["push", "--fuzz=0", name],
+            working_dir=patches.tree.basedir,
+            patches_dir=patches.patches_dir,
+            series_file=patches.series_file,
+        )
+    except QuiltError as e:
+        return e.stdout.rstrip().endswith("can be reverse-applied")
+    raise AssertionError(f"{name} applies without fuzz, but not with it")
 
 
 def refresh_quilt_patches(
@@ -65,6 +84,8 @@ def refresh_quilt_patches(
             m = re.match("Patch debian/patches/(.*) can be reverse-applied", lines[-1])
             if m:
                 assert m.group(1) == name
+                if not reverse_applies_exactly(patches, name):
+                    raise QuiltPatchDoesNotApply(name, e) from e
                 patches.delete(name, remove=True)
                 paths = [
                     "debian/patches/series",
