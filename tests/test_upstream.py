@@ -510,6 +510,23 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
         self.tree.commit("msg")
         self.assertEqual(("2.1", "2.1"), source.get_latest_version("foo", "1.0"))
 
+    def test_get_latest_version_prereleases(self):
+        tags = self.tree.branch.tags
+        tags.set_tag("v1.0.0", self.tree.commit("msg"))
+        tags.set_tag("v2.0.0.rc1", self.tree.commit("msg"))
+        source = UpstreamBranchSource(self.tree.branch, {}, version_kind="release")
+        self.assertEqual(("1.0.0", "1.0.0"), source.get_latest_version("foo", None))
+        # Sorts before the pre-release.
+        tags.set_tag("v2.0.0", self.tree.commit("msg"))
+        self.assertEqual(("2.0.0", "2.0.0"), source.get_latest_version("foo", None))
+
+    def test_get_latest_version_only_prereleases(self):
+        self.tree.branch.tags.set_tag("v1.0.0.rc1", self.tree.commit("msg"))
+        source = UpstreamBranchSource(self.tree.branch, {}, version_kind="release")
+        self.assertEqual(
+            ("1.0.0.rc1", "1.0.0.rc1"), source.get_latest_version("foo", None)
+        )
+
     def test_get_latest_version_irreversible_version(self):
         self.tree.commit("msg")
         revid2 = self.tree.commit("msg")

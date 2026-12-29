@@ -77,6 +77,7 @@ from . import (
     PackageVersionNotPresent,
     new_tarball_name,
 )
+from .uscan import PRERELEASE_PATTERN
 from ....workingtree import (
     WorkingTree,
 )
@@ -592,7 +593,9 @@ class UpstreamBranchSource(UpstreamSource):
         versions = list(self.get_recent_versions(package, current_version))
         if not versions:
             return None
-        return versions[-1]
+        # Not all of them sort before the final release.
+        final = [v for v in versions if not re.search(PRERELEASE_PATTERN, v[1])]
+        return (final or versions)[-1]
 
     def get_latest_version(self, package, current_version):
         if self.version_kind == "snapshot":
