@@ -26,7 +26,7 @@ import sys
 import tempfile
 
 from debmutate.versions import strip_dfsg_suffix
-from debmutate.watch import parse_watch_file
+from debmutate.watch import WatchEditor, parse_watch_file
 
 from ....errors import BzrError
 from ....transport import NoSuchFile
@@ -71,6 +71,27 @@ class WatchLineWithoutMatchingHrefs(PackageVersionNotPresent):
             mangled_version=mangled_version,
             line=line,
         )
+
+
+PRERELEASE_PATTERN = r"[0-9][-._~]?(?:alpha|beta|rc|pre|preview|dev)[-.]?[0-9]*$"
+PRERELEASE_PREFIX = "0~prerelease~"
+
+
+def _sort_prereleases_first(path):
+    """Change a watch file so that uscan prefers any release to a pre-release."""
+    rule = f"s/^(.*{PRERELEASE_PATTERN})/{PRERELEASE_PREFIX}$1/"
+    with WatchEditor(path=path, allow_reformatting=True) as updater:
+        for entry in updater.watch_file.entries:
+            try:
+                existing = entry.get_option("uversionmangle")
+            except KeyError:
+                existing = None
+            # uscan doesn't support combining "auto" with other rules, and all it
+            # does is change how pre-releases are written.
+            if existing in (None, "auto"):
+                entry.set_option("uversionmangle", rule)
+            else:
+                entry.set_option("uversionmangle", f"{existing};{rule}")
 
 
 class UScanSource(UpstreamSource):
@@ -148,8 +169,6 @@ class UScanSource(UpstreamSource):
 
     @staticmethod
     def _do_auto_fix(path):
-        from debmutate.watch import WatchEditor
-
         try:
             from lintian_brush.watch import fix_watch_issues
         except ModuleNotFoundError:
@@ -177,12 +196,15 @@ class UScanSource(UpstreamSource):
             ]
             if self.skip_signatures:
                 args.append("--skip-signature")
-            text, retcode = _run_dehs_uscan(args, cwd=tmpdir)
             uversionmangle = None
             with open(watch_tempfilename) as f:
                 wf = parse_watch_file(f)
                 if wf and wf.entries and len(wf.entries) == 1:
                     uversionmangle = getattr(wf.entries[0], "uversionmangle", None)
+            old_version = strip_dfsg_suffix(str(current_version))
+            if wf and not re.search(PRERELEASE_PATTERN, old_version):
+                _sort_prereleases_first(watch_tempfilename)
+            text, retcode = _run_dehs_uscan(args, cwd=tmpdir)
         unmangled_new_version = _xml_report_extract_upstream_version(text)
         if unmangled_new_version is None:
             for w in _xml_report_extract_warnings(text):
@@ -191,6 +213,9 @@ class UScanSource(UpstreamSource):
                 ):
                     raise WatchLineWithoutMatches(w.splitlines()[1])
                 raise UScanError(w)
+            return None, None
+        if unmangled_new_version.startswith(PRERELEASE_PREFIX):
+            note("There are only pre-releases upstream.")
             return None, None
         if uversionmangle is None:
             return (unmangled_new_version, unmangled_new_version)
