@@ -66,6 +66,7 @@ from ..util import (
     tree_get_source_format,
     write_if_different,
     MissingChangelogError,
+    export_with_nested,
 )
 
 try:
@@ -742,6 +743,34 @@ class FindPreviousUploadTests(TestCase):
     def test_find_previous_upload_unreleased(self):
         cl = self.make_changelog([("0.1-1", "unstable"), ("0.1-2", "UNRELEASED")])
         self.assertEqual(Version("0.1-1"), changelog_find_previous_upload(cl))
+
+
+class ExportWithNestedTests(TestCaseWithTransport):
+    def make_tree_with_submodule(self):
+        tree = self.make_branch_and_tree("tree", format="git")
+        submodule = self.make_branch_and_tree("tree/sub", format="git")
+        self.build_tree(["tree/a", "tree/sub/b"])
+        tree.add(["a"])
+        submodule.add(["b"])
+        submodule.commit("Initial commit")
+        tree.add_reference(submodule)
+        tree.commit("Add submodule")
+        return tree
+
+    def test_submodule(self):
+        tree = self.make_tree_with_submodule()
+        export_with_nested(tree, "export", format="dir")
+        self.assertEqual({"a", "sub"}, set(os.listdir("export")) - {".gitmodules"})
+        self.assertEqual(["b"], os.listdir("export/sub"))
+
+    def test_missing_submodule(self):
+        tree = self.make_tree_with_submodule()
+        shutil.rmtree("tree/sub")
+        os.mkdir("tree/sub")
+        for name, t in [("work", tree), ("basis", tree.basis_tree())]:
+            export_with_nested(t, name, format="dir")
+            self.assertEqual({"a", "sub"}, set(os.listdir(name)) - {".gitmodules"})
+            self.assertEqual([], os.listdir(name + "/sub"))
 
 
 class SourceFormatTests(TestCaseWithTransport):
