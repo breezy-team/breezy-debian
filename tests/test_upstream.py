@@ -531,7 +531,12 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
     def make_bioconductor_branch(self, name):
         tree = self.make_branch_and_tree("bioc", format="git")
         self.build_tree_contents(
-            [("bioc/DESCRIPTION", "Package: foo\nVersion: 1.2.0\nbiocViews: Software\n")]
+            [
+                (
+                    "bioc/DESCRIPTION",
+                    "Package: foo\nVersion: 1.2.0\nbiocViews: Software\n",
+                )
+            ]
         )
         tree.add("DESCRIPTION")
         tree.commit("Start release")
@@ -546,7 +551,9 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
         self.assertEqual(
             (tree.last_revision(), ""), source.version_as_revision("foo", "1.2.0")
         )
-        self.assertEqual([("1.2.0", "1.2.0")], source.get_recent_versions("foo", "1.1.9"))
+        self.assertEqual(
+            [("1.2.0", "1.2.0")], source.get_recent_versions("foo", "1.1.9")
+        )
         self.assertEqual([], source.get_recent_versions("foo", "1.2.0"))
 
     def test_bioconductor_devel_branch(self):
@@ -556,10 +563,34 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
 
     def test_release_branch_not_bioconductor(self):
         tree, branch = self.make_bioconductor_branch("RELEASE_3_24")
-        self.build_tree_contents([("bioc/DESCRIPTION", "Package: foo\nVersion: 1.2.0\n")])
+        self.build_tree_contents(
+            [("bioc/DESCRIPTION", "Package: foo\nVersion: 1.2.0\n")]
+        )
         branch.generate_revision_history(tree.commit("No longer in Bioconductor"))
         source = UpstreamBranchSource(branch, version_kind="release")
         self.assertEqual([], source.get_recent_versions("foo", None))
+
+    def test_r_package_revisions(self):
+        tree = self.make_branch_and_tree("r-package", format="git")
+        self.build_tree_contents(
+            [("r-package/DESCRIPTION", "Package: foo\nVersion: 1.8-1\n")]
+        )
+        tree.add("DESCRIPTION")
+        for version in ["0.5", "1.8", "1.8-1"]:
+            tree.branch.tags.set_tag(version, tree.commit(f"version {version}"))
+        source = UpstreamBranchSource(tree.branch, version_kind="release")
+        self.assertEqual(("1.8-1", "1.8-1"), source.get_latest_version("foo", None))
+        self.assertEqual([("1.8-1", "1.8-1")], source.get_recent_versions("foo", "1.8"))
+        self.assertEqual(
+            (tree.last_revision(), ""), source.version_as_revision("foo", "1.8-1")
+        )
+
+    def test_revisions_not_r_package(self):
+        # Such as a prerelease on npm.
+        for version in ["1.8.0", "2.0.0-0"]:
+            self.tree.branch.tags.set_tag(version, self.tree.commit(version))
+        source = UpstreamBranchSource(self.tree.branch, version_kind="release")
+        self.assertEqual(("1.8.0", "1.8.0"), source.get_latest_version("foo", None))
 
     def test_get_recent_versions_previous_missing(self):
         revid1 = self.tree.commit("msg")
@@ -849,6 +880,16 @@ class TestUpstreamBranchVersion(TestCase):
 
 
 class TestUpstreamTagToVersion(TestCase):
+    def test_r_package(self):
+        self.assertIs(None, upstream_tag_to_version("1.8-1", "foo"))
+        self.assertEqual(
+            "1.8-1", upstream_tag_to_version("1.8-1", "foo", r_package=True)
+        )
+        self.assertEqual(
+            "7.3-65", upstream_tag_to_version("v7.3-65", "foo", r_package=True)
+        )
+        self.assertIs(None, upstream_tag_to_version("R-2.4.1", "foo", r_package=True))
+
     def test_prefix(self):
         self.assertEqual("5.0", upstream_tag_to_version("release-5.0"))
 
