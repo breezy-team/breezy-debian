@@ -320,7 +320,8 @@ def _xml_report_extract_upstream_version(text):
 
     # uscan --dehs's output isn't well-formed XML, so let's fall back to
     # regexes instead..
-    um = re.search(b"<upstream-version>(.*)</upstream-version>", text)
+    # The version is empty if there is no usable release.
+    um = re.search(b"<upstream-version>(.+)</upstream-version>", text)
     if um:
         return unescape(um.group(1).decode())
     return None

@@ -175,6 +175,15 @@ class UScanOutputParsingTests(TestCaseInTempDir):
 </dehs>"""
         self.assertEqual("1.2.9", _xml_report_extract_upstream_version(text))
 
+    def test__xml_report_extract_upstream_version_empty(self):
+        self.assertIs(
+            None,
+            _xml_report_extract_upstream_version(
+                b"<upstream-version></upstream-version>\n"
+                b"<status>only older package available</status>"
+            ),
+        )
+
     def test__xml_report_extract_target_paths(self):
         text = b"""
 <dehs>
