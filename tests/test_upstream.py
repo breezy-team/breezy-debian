@@ -32,6 +32,7 @@ import zipfile
 from debian.deb822 import Dsc
 from unittest import expectedFailure
 
+from .... import osutils
 from ....revision import (
     NULL_REVISION,
     Revision,
@@ -1199,6 +1200,20 @@ upstream-tag = blah-%(version%~%-)s
         )
         self.source = GitPristineTarSource.from_tree(self.tree)
         self.assertEqual(self.source.tag_name("0.1~1"), "blah-0.1_1")
+
+    def test_reconstruct_missing_submodule(self):
+        self.build_tree(["unstable/a"])
+        self.tree.add(["a"])
+        submodule = self.make_branch_and_tree("unstable/sub", format="git")
+        submodule.commit("Initial commit")
+        self.tree.add_reference(submodule)
+        revid = self.tree.commit("Add submodule")
+        osutils.rmtree("unstable/sub")
+        self.tree.branch.tags.set_tag("upstream/1.0", revid)
+        path = self.source.reconstruct_pristine_tar("foo", "1.0", None, ".")
+        with tarfile.open(path) as t:
+            members = {os.path.basename(m.name): m.isdir() for m in t}
+        self.assertEqual({"a": False, "sub": True}, members)
 
     def test_reconstruct_timestamps(self):
         for timestamp, name in [(1000, "a"), (2000, "b")]:

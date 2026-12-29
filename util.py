@@ -65,7 +65,7 @@ from ...transport import (
     do_catching_redirections,
     get_transport,
 )
-from ...tree import Tree
+from ...tree import MissingNestedTree, Tree
 from . import (
     global_conf,
 )
@@ -890,10 +890,23 @@ def detect_version_kind(upstream_version):
     return "snapshot"
 
 
+def _nested_trees_available(tree):
+    try:
+        for path in tree.iter_references():
+            tree.get_nested_tree(path)
+    except MissingNestedTree as e:
+        # Like "git archive", and thus the tarballs on e.g. GitHub.
+        warning("%s Leaving out the contents of submodules.", e)
+        return False
+    return True
+
+
 def export_with_nested(tree, dest, **kwargs):
     with tree.lock_read():
         try:
-            return export(tree, dest, recurse_nested=True, **kwargs)
+            return export(
+                tree, dest, recurse_nested=_nested_trees_available(tree), **kwargs
+            )
         except BaseException:
             if os.path.isfile(dest):
                 os.unlink(dest)
