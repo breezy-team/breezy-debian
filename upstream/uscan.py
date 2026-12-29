@@ -277,7 +277,7 @@ class UScanSource(UpstreamSource):
                 # It can't look up the versions of groups, or all mangled ones.
                 newest, r = _run_dehs_uscan(args, cwd=container)
                 paths = _xml_report_extract_target_paths(newest)
-                if _tarball_versions(package, paths) == {strip_dfsg_suffix(version)}:
+                if _tarball_versions(package, paths) == {_strip_dfsg_suffixes(version)}:
                     _xml_report_extract_errors(newest)
                     text, orig_files = newest, paths
             if not orig_files:
@@ -335,11 +335,16 @@ def _xml_report_extract_target_paths(text):
     ]
 
 
+def _strip_dfsg_suffixes(version):
+    # In a group, the main version has a suffix of its own.
+    return re.sub(r"[+~](dfsg|ds)[0-9.]*(?=[+~]|$)", "", version)
+
+
 def _tarball_versions(package, paths):
-    """Return the upstream versions, without DFSG suffix, of some tarballs."""
+    """Return the upstream versions, without DFSG suffixes, of some tarballs."""
     pattern = re.compile(re.escape(package) + r"_(.*)\.orig(-[^.]*)?\.tar\.[a-z0-9]+")
     matches = [pattern.fullmatch(os.path.basename(path)) for path in paths]
-    return {strip_dfsg_suffix(m.group(1)) for m in matches if m}
+    return {_strip_dfsg_suffixes(m.group(1)) for m in matches if m}
 
 
 def _run_dehs_uscan(args, cwd):
