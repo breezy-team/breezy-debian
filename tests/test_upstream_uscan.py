@@ -22,6 +22,7 @@
 import functools
 import http.server
 import os
+import subprocess
 import tarfile
 import tempfile
 import threading
@@ -105,6 +106,53 @@ class UScanSourceTests(TestCaseWithTransport):
 
     def test_fetch_dfsg_suffix(self):
         self.assertEqual(["foo_1.1.orig.tar.gz"], self.fetch("1.1+ds"))
+
+    def test_fetch_signed_git_tag(self):
+        for name in ["uscan", "gpg", "gpgv", "git"]:
+            self.requireFeature(ExecutableFeature(name))
+        # The path of gpg-agent's socket can't be long.
+        gnupghome = tempfile.TemporaryDirectory()
+        self.addCleanup(gnupghome.cleanup)
+        self.overrideEnv("GNUPGHOME", gnupghome.name)
+
+        def run(*args):
+            return subprocess.run(args, check=True, capture_output=True).stdout
+
+        self.addCleanup(run, "gpgconf", "--kill", "all")
+        email = "joe@example.com"
+        gpg = ["gpg", "--batch", "--passphrase", ""]
+        run(*gpg, "--quick-generate-key", email, "ed25519", "sign")
+        run("git", "init", "upstream")
+        git = ["git", "-C", "upstream"]
+        run(*git, "config", "user.name", "Joe")
+        run(*git, "config", "user.email", email)
+        run(*git, "commit", "--allow-empty", "-m", "Release")
+        run(*git, "tag", "-s", "-u", email, "-m", "Release", "v1.1")
+        self.build_tree(["debian/", "debian/upstream/", "target/"])
+        self.build_tree_contents(
+            [
+                (
+                    "debian/watch",
+                    "version=4\n"
+                    'opts="mode=git,pgpmode=gittag" \\\n'
+                    "file://%s/upstream refs/tags/v([\\d.]+)\n" % self.test_dir,
+                ),
+                (
+                    "debian/changelog",
+                    "foo (1.0-1) unstable; urgency=low\n\n  * Release.\n\n"
+                    " -- Joe <joe@example.com>  Mon, 02 Nov 2020 22:21:31 -0100\n",
+                ),
+                (
+                    "debian/upstream/signing-key.asc",
+                    run("gpg", "--armor", "--export", email),
+                ),
+            ]
+        )
+        self.tree.smart_add(["debian"])
+        src = UScanSource(self.tree, "", False)
+        [path] = src.fetch_tarballs("foo", "1.1", "target")
+        self.assertEqual("foo_1.1.orig.tar.gz", os.path.basename(path))
+        self.assertPathExists(path)
 
     def test_fetch_missing(self):
         self.assertRaises(WatchLineWithoutMatchingHrefs, self.fetch, "1.2")
