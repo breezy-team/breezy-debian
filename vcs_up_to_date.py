@@ -66,6 +66,18 @@ class TreeVersionNotInArchive(Exception):
 
 
 def check_up_to_date(tree: Tree, subpath: str, apt: Apt) -> None:
+    """Check that a packaging tree has the latest version in an archive.
+
+    Args:
+      tree: Tree with the packaging
+      subpath: Path of the package in the tree
+      apt: Apt repository to compare with; the caller should have entered it
+    Raises:
+      PackageMissingInArchive: The archive does not have the package
+      NewArchiveVersion: The archive has a newer version than the tree
+      TreeVersionNotInArchive: The last released version in the tree is not
+        in the archive
+    """
     released_tree_versions = []
     tree_cl, top_level = find_changelog(tree, subpath, max_blocks=None)
     for block in tree_cl:
@@ -76,11 +88,9 @@ def check_up_to_date(tree: Tree, subpath: str, apt: Apt) -> None:
         except ValueError:
             # If the version is invalid, then hopefully it's safe
             # to assume it's not in the archive
-            with apt:
-                last_archive_version = max(
-                    entry["Version"]
-                    for entry in apt.iter_source_by_name(tree_cl.package)
-                )
+            last_archive_version = max(
+                entry["Version"] for entry in apt.iter_source_by_name(tree_cl.package)
+            )
 
             raise TreeVersionNotInArchive(block._raw_version, None)
 
@@ -93,9 +103,8 @@ def check_up_to_date(tree: Tree, subpath: str, apt: Apt) -> None:
     last_released_tree_version = released_tree_versions[-1]
 
     archive_versions: List[Version] = []
-    with apt:
-        for entry in apt.iter_source_by_name(package):
-            archive_versions.append(Version(entry["Version"]))
+    for entry in apt.iter_source_by_name(package):
+        archive_versions.append(Version(entry["Version"]))
 
     archive_versions.sort()
 
@@ -151,7 +160,8 @@ def main():
     tree, subpath = WorkingTree.open_containing(args.directory)
 
     try:
-        check_up_to_date(tree, subpath, apt)
+        with apt:
+            check_up_to_date(tree, subpath, apt)
     except TreeVersionNotInArchive as exc:
         logging.fatal(
             "Last released tree version %s not in archive (%s)",
