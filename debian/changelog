@@ -9,6 +9,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * deb-new-upstream: Fix downloading with uscan when files are excluded, but
     debian/watch does not strip the suffix from the version. Also recognize
     the warning of newer uscan versions about versions that do not exist.
+  * deb-new-upstream: Don't apply uversionmangle to versions that uscan has
+    already mangled.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

@@ -196,17 +196,15 @@ class UScanSource(UpstreamSource):
             ]
             if self.skip_signatures:
                 args.append("--skip-signature")
-            uversionmangle = None
             with open(watch_tempfilename) as f:
                 wf = parse_watch_file(f)
-                if wf and wf.entries and len(wf.entries) == 1:
-                    uversionmangle = getattr(wf.entries[0], "uversionmangle", None)
             old_version = strip_dfsg_suffix(str(current_version))
             if wf and not re.search(PRERELEASE_PATTERN, old_version):
                 _sort_prereleases_first(watch_tempfilename)
             text, retcode = _run_dehs_uscan(args, cwd=tmpdir)
-        unmangled_new_version = _xml_report_extract_upstream_version(text)
-        if unmangled_new_version is None:
+        # This has uversionmangle applied.
+        new_version = _xml_report_extract_upstream_version(text)
+        if new_version is None:
             for w in _xml_report_extract_warnings(text):
                 if re.match(
                     "In (.*)/watch no matching files for watch line", w.splitlines()[0]
@@ -214,12 +212,10 @@ class UScanSource(UpstreamSource):
                     raise WatchLineWithoutMatches(w.splitlines()[1])
                 raise UScanError(w)
             return None, None
-        if unmangled_new_version.startswith(PRERELEASE_PREFIX):
+        if new_version.startswith(PRERELEASE_PREFIX):
             note("There are only pre-releases upstream.")
             return None, None
-        if uversionmangle is None:
-            return (unmangled_new_version, unmangled_new_version)
-        return unmangled_new_version, uversionmangle(unmangled_new_version)
+        return new_version, new_version
 
     def get_recent_versions(self, package, since_version=None):
         raise NotImplementedError(self.get_recent_versions)
