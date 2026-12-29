@@ -1200,6 +1200,19 @@ upstream-tag = blah-%(version%~%-)s
         self.source = GitPristineTarSource.from_tree(self.tree)
         self.assertEqual(self.source.tag_name("0.1~1"), "blah-0.1_1")
 
+    def test_reconstruct_timestamps(self):
+        for timestamp, name in [(1000, "a"), (2000, "b")]:
+            self.build_tree(["unstable/" + name])
+            self.tree.add([name])
+            revid = self.tree.commit(name, timestamp=timestamp, timezone=0)
+        self.tree.branch.tags.set_tag("upstream/1.0", revid)
+        path = self.source.reconstruct_pristine_tar("foo", "1.0", None, ".")
+        with tarfile.open(path) as t:
+            self.assertEqual(
+                {"a": 2000, "b": 2000},
+                {os.path.basename(m.name): m.mtime for m in t if m.isfile()},
+            )
+
     def test_upstream_tag_name(self):
         upstream_v_no = "0.1"
         self.assertEqual(
