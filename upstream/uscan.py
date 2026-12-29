@@ -25,6 +25,7 @@ import shutil
 import sys
 import tempfile
 
+from debmutate.versions import strip_dfsg_suffix
 from debmutate.watch import parse_watch_file
 
 from ....errors import BzrError
@@ -233,22 +234,29 @@ class UScanSource(UpstreamSource):
                 "--check-dirname-level=0",
                 "--download",
                 "--destdir=%s" % container,
-                "--download-debversion=%s" % version,
             ]
             if self.skip_signatures:
                 args.append("--skip-signature")
-            text, r = _run_dehs_uscan(args, cwd=container)
-            _xml_report_extract_errors(text)
-            orig_files = _xml_report_extract_target_paths(text)
+            # The suffix can be ours, rather than something that debian/watch
+            # knows about.
+            for debversion in dict.fromkeys([version, strip_dfsg_suffix(version)]):
+                text, r = _run_dehs_uscan(
+                    args + ["--download-debversion=%s" % debversion], cwd=container
+                )
+                _xml_report_extract_errors(text)
+                orig_files = _xml_report_extract_target_paths(text)
+                if orig_files:
+                    break
             if not orig_files:
                 for w in _xml_report_extract_warnings(text):
                     m = re.match(
-                        "In (.*) no matching hrefs for version (.*) in watch line",
+                        "In (.*) no matching (?:hrefs|files) for version (.*) in watch line",
                         w.splitlines()[0],
                     )
                     if m:
+                        # Newer versions of uscan don't include the line itself.
                         raise WatchLineWithoutMatchingHrefs(
-                            m.group(1), w.splitlines()[1], package, version, self
+                            m.group(2), w.splitlines()[-1], package, version, self
                         )
                     raise UScanError(w)
                 raise PackageVersionNotPresent(package, version, self)
