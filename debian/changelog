@@ -17,6 +17,10 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * deb-new-upstream: Fix downloading with uscan when files are excluded, but
     debian/watch does not strip the suffix from the version. Also recognize
     the warning of newer uscan versions about versions that do not exist.
+  * deb-new-upstream: Port patches that no longer apply with three-way
+    merges, and by structure for TOML files.
+  * deb-new-upstream: Refresh patches in branches that don't contain the
+    upstream source.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

@@ -25,6 +25,7 @@ import socket
 import ssl
 import tempfile
 import traceback
+from functools import partial
 from typing import Optional, Callable, Union
 from urllib.error import URLError
 
@@ -63,6 +64,7 @@ except ImportError:
         UnusableRedirect,
     )
 
+from breezy.commit import PointlessCommit
 from breezy.workingtree import PointlessMerge
 from breezy.transport import (
     Transport,
@@ -100,6 +102,7 @@ from .upstream.pristinetar import (
 
 from .util import (
     debuild_config,
+    extract_orig_tarballs,
     guess_build_type,
     get_files_excluded,
     tree_contains_upstream_source,
@@ -116,6 +119,8 @@ from .upstream import (
     TarfileSource,
     MissingUpstreamTarball,
     PackageVersionNotPresent,
+    StackedUpstreamSource,
+    UpstreamProvider,
 )
 from .upstream.uscan import (
     UScanSource,
@@ -794,6 +799,62 @@ def import_upstream(
         upstream_revisions=upstream_revisions,
         imported_revisions=imported_revisions,
     )
+
+
+def unpack_upstream(
+    tree: WorkingTree, subpath: str, package: str, version: str, directory: str
+) -> None:
+    """Unpack the tarballs of an upstream version into a new directory."""
+    source = StackedUpstreamSource(
+        [
+            get_pristine_tar_source(tree, tree.branch),
+            UScanSource.from_tree(tree, subpath),
+        ]
+    )
+    with tempfile.TemporaryDirectory() as td:
+        provider = UpstreamProvider(
+            package, version, os.path.join(td, "store"), [source]
+        )
+        os.mkdir(directory)
+        extract_orig_tarballs(provider.provide(td), directory)
+
+
+def refresh_packaging_only_patches(
+    tree: WorkingTree,
+    subpath: str,
+    old_upstream_version: str,
+    new_upstream_version: str,
+    committer: Optional[str] = None,
+) -> None:
+    """Refresh the patches in a tree that doesn't have the upstream source."""
+    from .patch_merge import PatchMerger, lazy_reader
+    from .quilt_refresh import old_patches, refresh_patches
+
+    (changelog, _) = find_changelog(tree, subpath, merge=False, max_blocks=1)
+    debian_path = os.path.join(subpath, "debian")
+    patches_path = os.path.join(debian_path, "patches")
+    with tempfile.TemporaryDirectory() as td:
+        unpack = partial(unpack_upstream, tree, subpath, changelog.package)
+        read_old = lazy_reader(
+            os.path.join(td, "old"), partial(unpack, old_upstream_version)
+        )
+        source_dir = os.path.join(td, "new")
+        unpack(new_upstream_version, source_dir)
+        with PatchMerger(read_old, old_patches(tree, subpath)) as merger:
+            dropped = refresh_patches(tree.abspath(patches_path), source_dir, merger)
+    if dropped:
+        with ChangelogEditor(
+            tree.abspath(os.path.join(debian_path, "changelog"))
+        ) as editor:
+            for name, reason in dropped.items():
+                editor.add_entry([f"Drop patch {name}, {reason}."])
+        gone = [os.path.join(patches_path, name) for name in dropped]
+        gone += [os.path.join(patches_path, "series"), patches_path]
+        tree.remove([path for path in gone if not tree.has_filename(path)])
+    try:
+        tree.commit("Refresh patches.", committer=committer, allow_pointless=False)
+    except PointlessCommit:
+        pass
 
 
 class MergeUpstreamResult:
@@ -1711,14 +1772,13 @@ def main(argv=None):
                 result.old_upstream_version,
             )
 
+            old_tree = local_tree.branch.repository.revision_tree(result.old_revision)
+
             if args.update_packaging:
                 from .update_packaging import (
                     update_packaging,
                 )
 
-                old_tree = local_tree.branch.repository.revision_tree(
-                    result.old_revision
-                )
                 notes = update_packaging(local_tree, old_tree, committer=committer)
                 svp_context["notes"] = notes
                 for n in notes:
@@ -1735,11 +1795,21 @@ def main(argv=None):
 
                 logging.info("Refresh quilt patches.")
                 try:
-                    refresh_quilt_patches(
-                        local_tree,
-                        committer=committer,
-                        subpath=subpath,
-                    )
+                    if tree_contains_upstream_source(local_tree, subpath):
+                        refresh_quilt_patches(
+                            local_tree,
+                            old_tree,
+                            committer=committer,
+                            subpath=subpath,
+                        )
+                    else:
+                        refresh_packaging_only_patches(
+                            local_tree,
+                            subpath,
+                            str(result.old_upstream_version),
+                            str(result.new_upstream_version),
+                            committer=committer,
+                        )
                 except QuiltPatchDoesNotApply as e:
                     error_description = (
                         "Quilt patch %s no longer applies" % e.patch_name
