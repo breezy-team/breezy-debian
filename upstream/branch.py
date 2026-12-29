@@ -562,7 +562,14 @@ class UpstreamBranchSource(UpstreamSource):
         # components
         if tarballs is not None and tarballs.keys() != [None]:
             raise MultipleUpstreamTarballsNotSupported()
-        return {None: self.version_as_revision(package, version, tarballs)}
+        revid, subpath = self.version_as_revision(package, version, tarballs)
+        repository = self.upstream_branch.repository
+        if self._actual_branch is not self.upstream_branch and (
+            not repository.has_revision(revid)
+        ):
+            # Tags can be for revisions on other branches.
+            repository.fetch(self._actual_branch.repository, revision_id=revid)
+        return {None: (revid, subpath)}
 
     def has_version(self, package, version, tarballs=None):
         try:
