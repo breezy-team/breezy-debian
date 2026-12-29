@@ -867,7 +867,24 @@ class DistributionBranch:
         )
         other_branches = self.get_other_branches()
         ret = []
-        for tarball, component, md5 in upstream_tarballs:
+        single_revision = self.pristine_upstream_source.COMPONENTS_IN_MAIN_REVISION
+        # The main tarball comes first.
+        for tarball, component, md5 in sorted(
+            upstream_tarballs, key=lambda t: t[1] or ""
+        ):
+            if component is not None and single_revision:
+                (tag, revid, pristine_tar_imported) = (
+                    self.pristine_upstream_source.store_component_tarball(
+                        package,
+                        version,
+                        component,
+                        tarball,
+                        force_pristine_tar=force_pristine_tar,
+                        committer=committer,
+                    )
+                )
+                ret.append((component, tag, revid, pristine_tar_imported, component))
+                continue
             parents = upstream_parents.get(component, [])
             if upstream_revisions is not None:
                 revid, subpath = upstream_revisions[component]

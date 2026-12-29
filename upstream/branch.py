@@ -36,6 +36,7 @@ from debmutate.versions import (
 )
 
 from .... import osutils
+
 try:
     from ....errors import GhostRevisionsHaveNoRevno
 except ImportError:
@@ -43,6 +44,7 @@ except ImportError:
 from ....branch import (
     Branch,
 )
+
 try:
     from ....errors import RevisionNotPresent
 except ImportError:

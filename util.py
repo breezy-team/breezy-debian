@@ -738,6 +738,18 @@ def component_from_orig_tarball(tarball_filename, package, version):
         )
 
 
+def orig_tarball_component(tarball_filename, package):
+    """Return the component of an orig tarball, whatever its version.
+
+    Returns: None for the main tarball and for other filenames.
+    """
+    m = re.fullmatch(
+        re.escape(package) + r"_[^/]*\.orig-([A-Za-z0-9-]+)\.tar\.[a-z0-9]+",
+        os.path.basename(tarball_filename),
+    )
+    return m.group(1) if m else None
+
+
 class TarFailed(BzrError):
     _fmt = "There was an error executing tar to %(operation)s %(tarball)s: %(error)s."
 
