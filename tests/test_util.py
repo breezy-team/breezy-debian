@@ -925,6 +925,17 @@ class TestExtractOrigTarballs(TestCaseInTempDir):
         extract_orig_tarballs([(tar_path, None)], "target", strip_components=1)
         self.assertEqual(os.listdir("target"), ["README"])
 
+    def test_other_owner(self):
+        # Only root tries to restore the owner, which fails if it doesn't exist
+        # in the user namespace.
+        with tarfile.open("package_0.1.orig.tar.gz", "w:gz") as tf:
+            info = tarfile.TarInfo("package-0.1/README")
+            info.uid = info.gid = 197609
+            tf.addfile(info)
+        os.mkdir("target")
+        extract_orig_tarballs([("package_0.1.orig.tar.gz", None)], "target")
+        self.assertEqual(os.getuid(), os.stat("target/README").st_uid)
+
     def test_multiple_tarballs(self):
         base_tar_path = self.create_tarball("package", "0.1", "bz2")
         tar_path_extra = self.create_tarball("package", "0.1", "bz2", part="extra")

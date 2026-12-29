@@ -794,7 +794,8 @@ def extract_orig_tarball(
         os.mkdir(target_path)
     else:
         target_path = target
-    tar_args.extend([tarball_filename, "-C", target_path])
+    # The owner is irrelevant, and can't be restored in a user namespace.
+    tar_args.extend([tarball_filename, "--no-same-owner", "-C", target_path])
     if strip_components is not None:
         tar_args.extend(["--strip-components", str(strip_components)])
     proc = subprocess.Popen(
