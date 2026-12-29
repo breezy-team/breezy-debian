@@ -58,6 +58,7 @@ from ....errors import (
     NoSuchTag,
     NotBranchError,
 )
+from ....export import export
 from ....revision import NULL_REVISION, RevisionID
 from ....trace import (
     mutter,
@@ -65,6 +66,7 @@ from ....trace import (
     warning,
 )
 from ....transport import NoSuchFile
+from ....tree import MissingNestedTree
 
 from .branch import (
     git_snapshot_data_from_version,
@@ -1063,7 +1065,12 @@ class GitPristineTarSource(BasePristineTarSource):
             )
             # Git has no timestamps for files, and finding the last change of each
             # is very slow.
-            export_with_nested(tree, dest_filename, subdir=subpath)
+            try:
+                export_with_nested(tree, dest_filename, subdir=subpath)
+            except MissingNestedTree as e:
+                # Like "git archive", and thus the tarballs on e.g. GitHub.
+                warning("%s Leaving out the contents of submodules.", e)
+                export(tree, dest_filename, subdir=subpath)
             return dest_filename
         else:
             dest_filename = os.path.join(target_dir, dest_filename)
