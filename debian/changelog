@@ -12,6 +12,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * deb-new-upstream: Don't drop patches that can only be reverse-applied
     with fuzz.
   * Support finding releases on Bioconductor release branches.
+  * Don't restore the owner of files when extracting upstream tarballs as
+    root, which fails in user namespaces.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
