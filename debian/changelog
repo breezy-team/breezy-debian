@@ -21,6 +21,7 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     merges, and by structure for TOML files.
   * deb-new-upstream: Refresh patches in branches that don't contain the
     upstream source.
+  * Find releases of R packages that have versions like 1.8-1.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

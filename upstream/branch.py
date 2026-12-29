@@ -94,8 +94,15 @@ class PreviousVersionTagMissing(BzrError):
         super().__init__(version=version, tag_name=tag_name)
 
 
-def upstream_tag_to_version(tag_name, package=None):
-    """Take a tag name and return the upstream version, or None."""
+def upstream_tag_to_version(tag_name, package=None, r_package=False):
+    """Take a tag name and return the upstream version, or None.
+
+    Args:
+      tag_name: Name of the tag
+      package: Name of the package
+      r_package: Whether it's an R package. Those can have versions like 1.8-1,
+        which are e.g. prereleases or Debian packaging elsewhere.
+    """
     if tag_name.endswith("-release"):
         tag_name = tag_name[: -len("-release")]
     if tag_name.startswith("release-"):
@@ -121,10 +128,20 @@ def upstream_tag_to_version(tag_name, package=None):
         tag_name = tag_name[2:]
     if all([c.isdigit() or c in (".", "~", "_") for c in tag_name]):
         return tag_name
+    if r_package and re.fullmatch(r"[0-9]+(\.[0-9]+)*-[0-9]+", tag_name):
+        return tag_name
     parts = tag_name.split(".")
     if len(parts) > 1 and all(p.isdigit() for p in parts[:-1]) and parts[-1].isalnum():
         return tag_name
     return None
+
+
+def is_r_package(tree: Tree) -> bool:
+    """Check whether a tree has the sources of an R package."""
+    if not tree.has_filename("DESCRIPTION"):
+        return False
+    # Octave packages have a DESCRIPTION with a Name.
+    return "Package" in Deb822(tree.get_file_text("DESCRIPTION"))
 
 
 def bioconductor_release_version(name: Optional[str], tree: Tree) -> Optional[str]:
@@ -639,10 +656,8 @@ class UpstreamBranchSource(UpstreamSource):
         tags = self.upstream_branch.tags.get_tag_dict()
         with self.upstream_branch.repository.lock_read():
             revid = self.upstream_branch.last_revision()
-            version = bioconductor_release_version(
-                self._actual_branch.name,
-                self.upstream_branch.repository.revision_tree(revid),
-            )
+            tree = self.upstream_branch.repository.revision_tree(revid)
+            version = bioconductor_release_version(self._actual_branch.name, tree)
             if version is not None:
                 mangled_version = debianize_upstream_version(version, package)
                 self.upstream_revision_map[mangled_version] = (
@@ -663,8 +678,9 @@ class UpstreamBranchSource(UpstreamSource):
                     raise PreviousVersionTagMissing(package, since_version) from e
             else:
                 since_revision = None
+            r_package = is_r_package(tree)
             for tag, revision in tags.items():
-                version = upstream_tag_to_version(tag, package)
+                version = upstream_tag_to_version(tag, package, r_package)
                 if version is None:
                     continue
                 mangled_version = debianize_upstream_version(version, package)
