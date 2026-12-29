@@ -26,7 +26,7 @@ from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
 from ....tests.features import ExecutableFeature
-from .. import debcargo
+from .. import debcargo, new_upstream
 from ..debcargo import index_path, mangle_version, newest_version
 from ..new_upstream import main
 
@@ -255,5 +255,38 @@ class DebcargoTests(TestCaseWithTransport):
         self.assertEqual(1, main(["--snapshot"]))
         self.assertResult(
             "unsupported-debcargo-package",
-            "Package uses debcargo; only releases can be merged",
+            "Package uses debcargo; only the newest release can be merged",
         )
+
+    def test_upstream_version(self):
+        self.assertEqual(1, main(["--upstream-version=0.1.5"]))
+        self.assertResult(
+            "unsupported-debcargo-package",
+            "Package uses debcargo; only the newest release can be merged",
+        )
+
+
+class UpstreamVersionTests(TestCaseWithTransport):
+    def setUp(self):
+        super().setUp()
+        self.make_branch_and_tree(".")
+        self.versions = []
+
+        def merge(*args, new_upstream_version, **kwargs):
+            self.versions.append(new_upstream_version)
+            raise new_upstream.UpstreamAlreadyImported(new_upstream_version)
+
+        self.overrideAttr(new_upstream, "merge_upstream", merge)
+        self.overrideAttr(new_upstream, "import_upstream", merge)
+
+    def test_newest(self):
+        self.assertEqual(1, main([]))
+        self.assertEqual([None], self.versions)
+
+    def test_merge(self):
+        self.assertEqual(1, main(["--upstream-version=1.8.8"]))
+        self.assertEqual(["1.8.8"], self.versions)
+
+    def test_import_only(self):
+        self.assertEqual(1, main(["--import-only", "--upstream-version=1.8.8"]))
+        self.assertEqual(["1.8.8"], self.versions)

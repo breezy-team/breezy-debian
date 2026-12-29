@@ -1259,6 +1259,12 @@ def main(argv=None):
         help="Location of the upstream location "
         "(defaults to reading debian/upstream/metadata or guessing)",
     )
+    parser.add_argument(
+        "--upstream-version",
+        type=str,
+        default=None,
+        help="Upstream version to merge (defaults to the newest one)",
+    )
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument(
         "--skip-signatures", action="store_true", help="Skip signature validation"
@@ -1299,10 +1305,15 @@ def main(argv=None):
             return 1
 
         if uses_debcargo(local_tree, subpath):
-            if args.import_only or args.snapshot or args.version_kind == "snapshot":
+            if (
+                args.import_only
+                or args.snapshot
+                or args.version_kind == "snapshot"
+                or args.upstream_version is not None
+            ):
                 report_fatal(
                     "unsupported-debcargo-package",
-                    "Package uses debcargo; only releases can be merged",
+                    "Package uses debcargo; only the newest release can be merged",
                     transient=False,
                 )
                 return 1
@@ -1344,6 +1355,7 @@ def main(argv=None):
                     result = merge_upstream(
                         tree=local_tree,
                         version_kind=version_kind,
+                        new_upstream_version=args.upstream_version,
                         trust_package=args.trust_package,
                         update_changelog=update_changelog,
                         subpath=subpath,
@@ -1374,6 +1386,7 @@ def main(argv=None):
                 result = import_upstream(
                     tree=local_tree,
                     version_kind=version_kind,
+                    new_upstream_version=args.upstream_version,
                     trust_package=args.trust_package,
                     subpath=subpath,
                     committer=committer,
