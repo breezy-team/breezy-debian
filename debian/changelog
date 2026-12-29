@@ -24,6 +24,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * Find releases of R packages that have versions like 1.8-1.
   * deb-new-upstream: Don't apply uversionmangle to versions that uscan has
     already mangled.
+  * Speed up reconstructing upstream tarballs in git without pristine-tar data
+    considerably, by using the time of the commit for all files.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

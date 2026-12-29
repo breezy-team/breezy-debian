@@ -1132,9 +1132,9 @@ class GitPristineTarSource(BasePristineTarSource):
             dest_filename = self._tarball_path(
                 package, version, component, target_dir, format="gz"
             )
-            export_with_nested(
-                tree, dest_filename, per_file_timestamps=True, subdir=subpath
-            )
+            # Git has no timestamps for files, and finding the last change of each
+            # is very slow.
+            export_with_nested(tree, dest_filename, subdir=subpath)
             return dest_filename
         else:
             dest_filename = os.path.join(target_dir, dest_filename)
