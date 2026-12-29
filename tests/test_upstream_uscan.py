@@ -191,6 +191,18 @@ class UScanOutputParsingTests(TestCaseInTempDir):
         self.assertEqual(paths, _xml_report_extract_target_paths(text))
         self.assertEqual({"7.0.0+~3.0.5"}, _tarball_versions("node-which", paths))
 
+    def test__tarball_versions_dfsg(self):
+        self.assertEqual(
+            {"8.21.0+~cs7.2.5"},
+            _tarball_versions(
+                "node-ajv",
+                [
+                    "node-ajv_8.21.0~ds+~cs7.2.5.orig.tar.xz",
+                    "node-ajv_8.21.0+~cs7.2.5+ds1.orig-fast-uri.tar.xz",
+                ],
+            ),
+        )
+
     def test__run_dehs_uscan_error(self):
         script = """\
 #!/bin/sh
