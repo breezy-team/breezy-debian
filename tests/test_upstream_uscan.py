@@ -64,11 +64,11 @@ class UScanSourceTests(TestCaseWithTransport):
         with tempfile.TemporaryDirectory() as tmpdir:
             self.assertIsNot(src._export_file("watch", tmpdir), None)
 
-    def fetch(self, version):
-        """Fetch a version from a web server that has 1.0 and 1.1."""
+    def make_source(self, versions, options=""):
+        """Create a source for a web server that has some versions."""
         self.requireFeature(ExecutableFeature("uscan"))
         os.mkdir("www")
-        for v in ["1.0", "1.1"]:
+        for v in versions:
             with tarfile.open(f"www/foo-{v}.tar.gz", "w:gz") as tf:
                 tf.addfile(tarfile.TarInfo(f"foo-{v}/README"))
         handler = functools.partial(QuietHandler, directory="www")
@@ -80,7 +80,7 @@ class UScanSourceTests(TestCaseWithTransport):
         self.build_tree_contents(
             [
                 ("debian/",),
-                ("debian/watch", f"version=4\n{url} foo-(.+)\\.tar\\.gz\n"),
+                ("debian/watch", f"version=4\n{options}{url} foo-(.+)\\.tar\\.gz\n"),
                 (
                     "debian/changelog",
                     "foo (1.0-1) unstable; urgency=low\n\n  * New.\n\n"
@@ -89,8 +89,11 @@ class UScanSourceTests(TestCaseWithTransport):
             ]
         )
         self.tree.smart_add(["debian"])
+        return UScanSource(self.tree, "", False, auto_fix=False)
+
+    def fetch(self, version):
+        src = self.make_source(["1.0", "1.1"])
         os.mkdir("target")
-        src = UScanSource(self.tree, "", False, auto_fix=False)
         paths = src.fetch_tarballs("foo", version, "target")
         return [os.path.basename(path) for path in paths]
 
@@ -102,6 +105,30 @@ class UScanSourceTests(TestCaseWithTransport):
 
     def test_fetch_missing(self):
         self.assertRaises(WatchLineWithoutMatchingHrefs, self.fetch, "1.2")
+
+    def test_latest_version(self):
+        src = self.make_source(["1.0", "1.1"])
+        self.assertEqual(("1.1", "1.1"), src.get_latest_version("foo", "1.0"))
+
+    def test_latest_version_skips_prereleases(self):
+        src = self.make_source(["1.0", "1.1", "1.2-rc.1", "2.0beta2"])
+        self.assertEqual(("1.1", "1.1"), src.get_latest_version("foo", "1.0"))
+
+    def test_latest_version_skips_mangled_prereleases(self):
+        src = self.make_source(
+            ["1.0", "1.1", "1.2-rc.1"], "opts=uversionmangle=s/-rc/~rc/ "
+        )
+        self.assertEqual(("1.1", "1.1"), src.get_latest_version("foo", "1.0"))
+
+    def test_latest_version_only_prereleases(self):
+        src = self.make_source(["1.2-rc.1"])
+        self.assertEqual((None, None), src.get_latest_version("foo", "1.0"))
+
+    def test_latest_version_from_prerelease(self):
+        src = self.make_source(["1.0", "1.1~rc1", "1.1~rc2"])
+        self.assertEqual(
+            ("1.1~rc2", "1.1~rc2"), src.get_latest_version("foo", "1.1~rc1")
+        )
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
