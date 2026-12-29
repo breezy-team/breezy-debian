@@ -265,13 +265,21 @@ class UScanSource(UpstreamSource):
             # The suffix can be ours, rather than something that debian/watch
             # knows about.
             for debversion in dict.fromkeys([version, strip_dfsg_suffix(version)]):
+                # uscan drops the Debian revision, or whatever looks like one.
                 text, r = _run_dehs_uscan(
-                    args + ["--download-debversion=%s" % debversion], cwd=container
+                    args + ["--download-debversion=%s-1" % debversion], cwd=container
                 )
                 _xml_report_extract_errors(text)
                 orig_files = _xml_report_extract_target_paths(text)
                 if orig_files:
                     break
+            else:
+                # It can't look up the versions of groups, or all mangled ones.
+                newest, r = _run_dehs_uscan(args, cwd=container)
+                paths = _xml_report_extract_target_paths(newest)
+                if _tarball_versions(package, paths) == {strip_dfsg_suffix(version)}:
+                    _xml_report_extract_errors(newest)
+                    text, orig_files = newest, paths
             if not orig_files:
                 for w in _xml_report_extract_warnings(text):
                     m = re.match(
@@ -323,8 +331,15 @@ def _xml_report_extract_target_paths(text):
 
     return [
         unescape(m.group(1).decode())
-        for m in re.finditer(b"<target-path>(.*)</target-path>", text)
+        for m in re.finditer(rb"<(?:component-)?target-path>(.*)</", text)
     ]
+
+
+def _tarball_versions(package, paths):
+    """Return the upstream versions, without DFSG suffix, of some tarballs."""
+    pattern = re.compile(re.escape(package) + r"_(.*)\.orig(-[^.]*)?\.tar\.[a-z0-9]+")
+    matches = [pattern.fullmatch(os.path.basename(path)) for path in paths]
+    return {strip_dfsg_suffix(m.group(1)) for m in matches if m}
 
 
 def _run_dehs_uscan(args, cwd):
@@ -337,13 +352,14 @@ def _run_dehs_uscan(args, cwd):
     (stdout, stderr) = p.communicate()
     if b"</dehs>" not in stdout:
         error = stderr.decode()
-        for line in error.splitlines():
-            if line.startswith("uscan warn: "):
-                continue
-            if line.startswith("uscan error "):
-                line = line[len("uscan error ") :]
-            raise UScanError(line)
-        raise UScanError(error)
+        lines = [
+            line for line in error.splitlines() if not line.startswith("uscan warn: ")
+        ]
+        for line in lines:
+            m = re.match("uscan (?:error|die):? (.*)", line)
+            if m:
+                raise UScanError(m.group(1))
+        raise UScanError("\n".join(lines) or error)
     sys.stderr.write(stderr.decode())
     return stdout, p.returncode
 

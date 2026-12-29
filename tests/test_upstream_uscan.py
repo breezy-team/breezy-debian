@@ -28,7 +28,7 @@ import threading
 
 from ....transport import NoSuchFile
 from ....tests import (
-    TestCase,
+    TestCaseInTempDir,
     TestCaseWithTransport,
 )
 from ....tests.features import ExecutableFeature
@@ -36,7 +36,10 @@ from ..upstream.uscan import (
     UScanSource,
     UScanError,
     WatchLineWithoutMatchingHrefs,
+    _run_dehs_uscan,
+    _tarball_versions,
     _xml_report_extract_upstream_version,
+    _xml_report_extract_target_paths,
     _xml_report_extract_warnings,
 )
 
@@ -91,8 +94,8 @@ class UScanSourceTests(TestCaseWithTransport):
         self.tree.smart_add(["debian"])
         return UScanSource(self.tree, "", False, auto_fix=False)
 
-    def fetch(self, version):
-        src = self.make_source(["1.0", "1.1"])
+    def fetch(self, version, versions=("1.0", "1.1"), options=""):
+        src = self.make_source(versions, options)
         os.mkdir("target")
         paths = src.fetch_tarballs("foo", version, "target")
         return [os.path.basename(path) for path in paths]
@@ -105,6 +108,29 @@ class UScanSourceTests(TestCaseWithTransport):
 
     def test_fetch_missing(self):
         self.assertRaises(WatchLineWithoutMatchingHrefs, self.fetch, "1.2")
+
+    def test_fetch_dash(self):
+        self.assertEqual(
+            ["foo_1.1-4.orig.tar.gz"], self.fetch("1.1-4", ["1.1-3", "1.1-4"])
+        )
+
+    def test_fetch_mangled(self):
+        # Doesn't work with --download-debversion.
+        options = "opts=uversionmangle=s/_/./g "
+        self.assertEqual(
+            ["foo_1.2.0.orig.tar.gz"],
+            self.fetch("1.2.0", ["1_1_0", "1_2_0"], options),
+        )
+
+    def test_fetch_mangled_not_newest(self):
+        options = "opts=uversionmangle=s/_/./g "
+        self.assertRaises(
+            WatchLineWithoutMatchingHrefs,
+            self.fetch,
+            "1.1.0",
+            ["1_1_0", "1_2_0"],
+            options,
+        )
 
     def test_latest_version(self):
         src = self.make_source(["1.0", "1.1"])
@@ -136,7 +162,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-class UScanOutputParsingTests(TestCase):
+class UScanOutputParsingTests(TestCaseInTempDir):
     def test__xml_report_extract_upstream_version(self):
         text = b"""
 <dehs>
@@ -148,6 +174,38 @@ class UScanOutputParsingTests(TestCase):
 <status>Newer version available</status>
 </dehs>"""
         self.assertEqual("1.2.9", _xml_report_extract_upstream_version(text))
+
+    def test__xml_report_extract_target_paths(self):
+        text = b"""
+<dehs>
+<target>node-which_7.0.0+~3.0.5.orig.tar.gz</target>
+<target-path>../node-which_7.0.0+~3.0.5.orig.tar.gz</target-path>
+<component id="types-which">
+  <component-target-path>../node-which_7.0.0+~3.0.5.orig-types-which.tar.gz</component-target-path>
+</component>
+</dehs>"""
+        paths = [
+            "../node-which_7.0.0+~3.0.5.orig.tar.gz",
+            "../node-which_7.0.0+~3.0.5.orig-types-which.tar.gz",
+        ]
+        self.assertEqual(paths, _xml_report_extract_target_paths(text))
+        self.assertEqual({"7.0.0+~3.0.5"}, _tarball_versions("node-which", paths))
+
+    def test__run_dehs_uscan_error(self):
+        script = """\
+#!/bin/sh
+echo "Newest version of foo on remote site is 1.1" >&2
+echo "uscan warn: something" >&2
+echo "uscan die: It broke" >&2
+exit 1
+"""
+        os.mkdir("bin")
+        with open("bin/uscan", "w") as f:
+            f.write(script)
+        os.chmod("bin/uscan", 0o755)
+        self.overrideEnv("PATH", os.path.abspath("bin") + ":" + os.environ["PATH"])
+        e = self.assertRaises(UScanError, _run_dehs_uscan, [], ".")
+        self.assertEqual("It broke", e.errors)
 
     def test__xml_report_extract_warnings(self):
         text = b"""
