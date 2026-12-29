@@ -11,6 +11,10 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     with fuzz.
   * Don't restore the owner of files when extracting upstream tarballs as
     root, which fails in user namespaces.
+  * deb-new-upstream: Port patches that no longer apply with three-way
+    merges, and by structure for TOML files.
+  * deb-new-upstream: Refresh patches in branches that don't contain the
+    upstream source.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
