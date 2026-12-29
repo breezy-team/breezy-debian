@@ -44,6 +44,7 @@ from .import_dsc import (
 from .repack_tarball import repack_tarball
 from .util import (
     component_from_orig_tarball,
+    orig_tarball_component,
     tarball_name,
     FORMAT_3_0_QUILT,
     FORMAT_3_0_NATIVE,
@@ -216,7 +217,9 @@ def fetch_tarball(package, version, orig_dir, locations, v3):
                 format = "bz2"
             elif location.endswith(".tar.xz"):
                 format = "xz"
-        dest_name = tarball_name(package, version, None, format=format)
+        dest_name = tarball_name(
+            package, version, orig_tarball_component(location, package), format=format
+        )
         tarball_filename = os.path.join(orig_dir, dest_name)
         repack_tarball(location, dest_name, target_dir=orig_dir)
         ret.append(tarball_filename)

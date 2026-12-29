@@ -40,6 +40,7 @@ from ....tests import (
     TestCase,
 )
 from ....tests.features import (
+    ExecutableFeature,
     ModuleAvailableFeature,
 )
 from ..config import (
@@ -65,8 +66,11 @@ from ..upstream import (
     gather_orig_files,
     new_tarball_name,
 )
+from ..import_dsc import DistributionBranch, DistributionBranchSet
 from ..util import (
     component_from_orig_tarball,
+    md5sum_filename,
+    orig_tarball_component,
 )
 from ..upstream.branch import (
     guess_upstream_revspec,
@@ -1333,6 +1337,91 @@ upstream-tag = blah-%(version%~%-)s
             )
         )
 
+    def test_components_by_pristine_tar(self):
+        tree = self.make_branch_and_tree("tars", format="git")
+        names = [
+            "pkg_2.1.orig.tar.gz",
+            "pkg_2.1.orig-types-lib.tar.xz",
+            "other_2.1.orig-foo.tar.gz",
+        ]
+        self.build_tree(["tars/%s.delta" % name for name in names])
+        tree.add(["%s.delta" % name for name in names])
+        revid = tree.commit("Add tarballs")
+        branch = self.tree.controldir.create_branch("pristine-tar")
+        branch.pull(tree.branch, stop_revision=revid)
+        self.assertEqual(
+            {"2.1": {None: names[0], "types-lib": names[1]}},
+            self.source._components_by_pristine_tar("pkg"),
+        )
+
+
+class GitComponentTarballTests(TestCaseWithTransport):
+    _test_needs_features = [ExecutableFeature("pristine-tar")]
+
+    def make_tarballs(self, version):
+        """Create the tarballs of a package with a component."""
+        ret = []
+        for component in ["types-lib", None]:
+            suffix = "-" + component if component else ""
+            top = "top%s-%s" % (suffix, version)
+            os.mkdir(top)
+            self.build_tree_contents([(top + "/file", "%s %s" % (component, version))])
+            path = os.path.abspath("pkg_%s.orig%s.tar.gz" % (version, suffix))
+            with tarfile.open(path, "w:gz") as tf:
+                tf.add(top)
+            ret.append((path, component))
+        return ret
+
+    def test_merge_and_reconstruct(self):
+        tree = self.make_branch_and_tree("pkg", format="git")
+        self.build_tree(["pkg/debian/", "pkg/debian/rules"])
+        tree.add(["debian", "debian/rules"])
+        tree.commit("Start packaging")
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        DistributionBranchSet().add_branch(db)
+        old = self.make_tarballs("1.0")
+        committer = "Joe Example <joe@example.com>"
+        db.merge_upstream(
+            old, "pkg", "1.0", None, force_pristine_tar=True, committer=committer
+        )
+        tree.commit("Merge 1.0")
+
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        DistributionBranchSet().add_branch(db)
+        new = self.make_tarballs("1.1")
+        conflicts, imported = db.merge_upstream(
+            new, "pkg", "1.1", "1.0", committer=committer
+        )
+        self.assertEqual([], conflicts)
+        self.assertFileEqual("None 1.1", "pkg/file")
+        self.assertFileEqual("types-lib 1.1", "pkg/types-lib/file")
+
+        source = db.pristine_upstream_source
+        revid = source.branch.last_revision()
+        self.assertEqual(
+            [
+                (None, "upstream/1.1", revid, True, ""),
+                ("types-lib", "upstream/1.1", revid, True, "types-lib"),
+            ],
+            imported,
+        )
+        self.assertEqual(
+            (revid, "types-lib"),
+            source.version_component_as_revision("pkg", "1.1", "types-lib"),
+        )
+        for version, tarballs in [("1.0", old), ("1.1", new)]:
+            os.mkdir(version)
+            paths = source.fetch_tarballs("pkg", version, os.path.abspath(version))
+            self.assertEqual(
+                sorted(os.path.basename(p) for p, _component in tarballs),
+                sorted(os.path.basename(p) for p in paths),
+            )
+            for path, _component in tarballs:
+                self.assertEqual(
+                    md5sum_filename(path),
+                    md5sum_filename(os.path.join(version, os.path.basename(path))),
+                )
+
 
 class BzrPristineTarSourceTests(TestCaseWithTransport):
     def setUp(self):
@@ -1606,6 +1695,22 @@ class _SimpleUpstreamProvider(UpstreamProvider):
                 for p in paths
             ]
         raise MissingUpstreamTarball(self.package, self.version)
+
+
+class OrigTarballComponentTests(TestCase):
+    def test_component(self):
+        self.assertEqual(
+            "types-which",
+            orig_tarball_component(
+                "/tmp/node-which_7.0.0+~3.0.5.orig-types-which.tar.gz", "node-which"
+            ),
+        )
+
+    def test_main(self):
+        self.assertIs(None, orig_tarball_component("foo_1.0.orig.tar.xz", "foo"))
+
+    def test_upstream_name(self):
+        self.assertIs(None, orig_tarball_component("foo-1.0.tar.xz", "foo"))
 
 
 class ExtractTarballVersionTests(TestCase):
