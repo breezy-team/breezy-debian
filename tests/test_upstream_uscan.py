@@ -146,6 +146,10 @@ class UScanSourceTests(TestCaseWithTransport):
         )
         self.assertEqual(("1.1", "1.1"), src.get_latest_version("foo", "1.0"))
 
+    def test_latest_version_mangled_once(self):
+        src = self.make_source(["2.0", "2.1"], "opts=uversionmangle=s/^/0./ ")
+        self.assertEqual(("0.2.1", "0.2.1"), src.get_latest_version("foo", "0.2.0"))
+
     def test_latest_version_only_prereleases(self):
         src = self.make_source(["1.2-rc.1"])
         self.assertEqual((None, None), src.get_latest_version("foo", "1.0"))
