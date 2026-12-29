@@ -232,7 +232,9 @@ class UScanSource(UpstreamSource):
                 "--rename",
                 "--check-dirname-level=0",
                 "--download",
-                "--destdir=%s" % container,
+                # In the current directory, uscan removes git repositories
+                # before verifying the signature of the tag.
+                "--destdir=%s" % tmpdir,
                 "--download-debversion=%s" % version,
             ]
             if self.skip_signatures:

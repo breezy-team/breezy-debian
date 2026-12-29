@@ -8,6 +8,7 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     with fuzz.
   * Don't restore the owner of files when extracting upstream tarballs as
     root, which fails in user namespaces.
+  * Fix downloading of upstream sources with signed git tags using uscan.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
