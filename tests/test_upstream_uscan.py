@@ -19,16 +19,23 @@
 
 """Tests for the upstream uscan module."""
 
+import functools
+import http.server
+import os
+import tarfile
 import tempfile
+import threading
 
 from ....transport import NoSuchFile
 from ....tests import (
     TestCase,
     TestCaseWithTransport,
 )
+from ....tests.features import ExecutableFeature
 from ..upstream.uscan import (
     UScanSource,
     UScanError,
+    WatchLineWithoutMatchingHrefs,
     _xml_report_extract_upstream_version,
     _xml_report_extract_warnings,
 )
@@ -56,6 +63,50 @@ class UScanSourceTests(TestCaseWithTransport):
         self.tree.smart_add(["debian/watch"])
         with tempfile.TemporaryDirectory() as tmpdir:
             self.assertIsNot(src._export_file("watch", tmpdir), None)
+
+    def fetch(self, version):
+        """Fetch a version from a web server that has 1.0 and 1.1."""
+        self.requireFeature(ExecutableFeature("uscan"))
+        os.mkdir("www")
+        for v in ["1.0", "1.1"]:
+            with tarfile.open(f"www/foo-{v}.tar.gz", "w:gz") as tf:
+                tf.addfile(tarfile.TarInfo(f"foo-{v}/README"))
+        handler = functools.partial(QuietHandler, directory="www")
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        self.build_tree_contents(
+            [
+                ("debian/",),
+                ("debian/watch", f"version=4\n{url} foo-(.+)\\.tar\\.gz\n"),
+                (
+                    "debian/changelog",
+                    "foo (1.0-1) unstable; urgency=low\n\n  * New.\n\n"
+                    " -- A <a@example.com>  Mon, 28 Dec 2026 12:00:00 +0000\n",
+                ),
+            ]
+        )
+        self.tree.smart_add(["debian"])
+        os.mkdir("target")
+        src = UScanSource(self.tree, "", False, auto_fix=False)
+        paths = src.fetch_tarballs("foo", version, "target")
+        return [os.path.basename(path) for path in paths]
+
+    def test_fetch(self):
+        self.assertEqual(["foo_1.1.orig.tar.gz"], self.fetch("1.1"))
+
+    def test_fetch_dfsg_suffix(self):
+        self.assertEqual(["foo_1.1+ds.orig.tar.gz"], self.fetch("1.1+ds"))
+
+    def test_fetch_missing(self):
+        self.assertRaises(WatchLineWithoutMatchingHrefs, self.fetch, "1.2")
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
 
 
 class UScanOutputParsingTests(TestCase):
