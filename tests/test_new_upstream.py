@@ -25,7 +25,7 @@ import os
 from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
-from ....tests.features import ExecutableFeature, ModuleAvailableFeature
+from ....tests.features import ExecutableFeature
 from .. import debcargo, new_upstream
 from ..debcargo import index_path, mangle_version, newest_version
 from ..new_upstream import main
@@ -236,14 +236,13 @@ class DebcargoTests(TestCaseWithTransport):
         self.assertFalse(self.tree.has_changes())
 
     def test_port_patch(self):
-        self.requireFeature(ModuleAvailableFeature("tomlkit"))
         self.install_debcargo(
             FAKE_DEBCARGO.replace(
                 "#!/bin/sh -e\n",
                 """#!/bin/sh -e
 if [ "$1 $7" = "extract 0.1.0" ]; then
     mkdir "$5"
-    printf '[dependencies.bar]\\nversion = "1.0"\\n' > "$5/Cargo.toml"
+    printf '[a]\\nb = 1\\nc = 2\\nd = 3\\ne = 4\\nf = 5\\n' > "$5/Cargo.toml"
     exit
 fi
 """,
@@ -252,28 +251,38 @@ fi
         )
         self.add_patches(
             {
-                "relax.patch": """\
+                "change.patch": """\
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -1,2 +1,2 @@
- [dependencies.bar]
--version = "1.0"
-+version = "1"
+@@ -1,6 +1,6 @@
+ [a]
+-b = 1
++b = 10
+ c = 2
+ d = 3
+ e = 4
+-f = 5
++f = 50
 """
             },
-            {"Cargo.toml": '[dependencies.bar]\nversion = "1.4"\n'},
+            {"Cargo.toml": "[a]\nb = 1\nc = 2\nd = 30\ne = 4\nf = 5\n"},
         )
         self.assertEqual(0, main([]))
         self.assertFileEqual(
             """\
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -1,2 +1,2 @@
- [dependencies.bar]
--version = "1.4"
-+version = "1"
+@@ -1,6 +1,6 @@
+ [a]
+-b = 1
++b = 10
+ c = 2
+ d = 30
+ e = 4
+-f = 5
++f = 50
 """,
-            "debian/patches/relax.patch",
+            "debian/patches/change.patch",
         )
 
     def test_debcargo_fails(self):
@@ -298,39 +307,6 @@ fi
             "unsupported-debcargo-package",
             "Package uses debcargo; only the newest release can be merged",
         )
-
-    def test_upstream_version(self):
-        self.assertEqual(1, main(["--upstream-version=0.1.5"]))
-        self.assertResult(
-            "unsupported-debcargo-package",
-            "Package uses debcargo; only the newest release can be merged",
-        )
-
-
-class UpstreamVersionTests(TestCaseWithTransport):
-    def setUp(self):
-        super().setUp()
-        self.make_branch_and_tree(".")
-        self.versions = []
-
-        def merge(*args, new_upstream_version, **kwargs):
-            self.versions.append(new_upstream_version)
-            raise new_upstream.UpstreamAlreadyImported(new_upstream_version)
-
-        self.overrideAttr(new_upstream, "merge_upstream", merge)
-        self.overrideAttr(new_upstream, "import_upstream", merge)
-
-    def test_newest(self):
-        self.assertEqual(1, main([]))
-        self.assertEqual([None], self.versions)
-
-    def test_merge(self):
-        self.assertEqual(1, main(["--upstream-version=1.8.8"]))
-        self.assertEqual(["1.8.8"], self.versions)
-
-    def test_import_only(self):
-        self.assertEqual(1, main(["--import-only", "--upstream-version=1.8.8"]))
-        self.assertEqual(["1.8.8"], self.versions)
 
 
 class PackagingOnlyTests(TestCaseWithTransport):

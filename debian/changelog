@@ -18,7 +18,7 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     debian/watch does not strip the suffix from the version. Also recognize
     the warning of newer uscan versions about versions that do not exist.
   * deb-new-upstream: Port patches that no longer apply with three-way
-    merges, and by structure for TOML files.
+    merges.
   * deb-new-upstream: Refresh patches in branches that don't contain the
     upstream source.
   * Find releases of R packages that have versions like 1.8-1.

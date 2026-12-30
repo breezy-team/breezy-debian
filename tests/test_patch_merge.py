@@ -20,130 +20,15 @@
 import os
 
 from ....tests import TestCase, TestCaseInTempDir
-from ....tests.features import ExecutableFeature, ModuleAvailableFeature
+from ....tests.features import ExecutableFeature
 from ..patch_merge import (
     PatchMergeConflict,
     PatchMerger,
-    TomlConflict,
-    merge_toml,
     patched_paths,
     read_file,
 )
 
 patch_feature = ExecutableFeature("patch")
-tomlkit_feature = ModuleAvailableFeature("tomlkit")
-
-BASE = b"""\
-# A comment
-
-[package]
-name = "foo"
-
-[[bench]]
-name = "bench"
-harness = false
-
-[dependencies.bar]
-version = "1.2"
-
-[dependencies.blah]
-version = "0.4.1"
-features = [
-    "a",
-    "b",
-]
-
-[dev-dependencies.criterion]
-version = "0.5"
-
-[features]
-default = ["std"]
-"""
-
-
-class MergeTomlTests(TestCase):
-    _test_needs_features = [tomlkit_feature]
-
-    def assertMerged(self, expected, patched, ours):
-        self.assertEqual(expected.decode(), merge_toml(BASE, patched, ours).decode())
-
-    def test_remove_changed_table(self):
-        criterion = b'[dev-dependencies.criterion]\nversion = "0.5"\n\n'
-        self.assertMerged(
-            BASE.replace(criterion, b""),
-            BASE.replace(criterion, b""),
-            BASE.replace(b'"0.5"', b'"0.8"'),
-        )
-
-    def test_commented_out(self):
-        criterion = b'[dev-dependencies.criterion]\nversion = "0.5"\n'
-        self.assertMerged(
-            BASE.replace(criterion + b"\n", b""),
-            BASE.replace(criterion, b'#[dev-dependencies.criterion]\n#version = "0.5"'),
-            BASE.replace(b'"0.5"', b'"0.8"'),
-        )
-
-    def test_remove_array_table(self):
-        bench = b'[[bench]]\nname = "bench"\nharness = false\n\n'
-        ours = BASE.replace(b"harness = false", b'harness = false\npath = "b.rs"')
-        self.assertMerged(BASE.replace(bench, b""), BASE.replace(bench, b""), ours)
-
-    def test_relax_requirement(self):
-        self.assertMerged(
-            BASE.replace(b'"0.4.1"', b'">= 0.3, < 0.5"'),
-            BASE.replace(b'"0.4.1"', b'">= 0.3, < 0.5"'),
-            BASE.replace(b'"0.4.1"', b'"0.4.7"'),
-        )
-
-    def test_requirement_too_old(self):
-        self.assertRaises(
-            TomlConflict,
-            merge_toml,
-            BASE,
-            BASE.replace(b'"0.4.1"', b'">= 0.3, < 0.5"'),
-            BASE.replace(b'"0.4.1"', b'"0.5.0"'),
-        )
-
-    def test_same_key(self):
-        self.assertRaises(
-            TomlConflict,
-            merge_toml,
-            BASE,
-            BASE.replace(b'"foo"', b'"foo1"'),
-            BASE.replace(b'"foo"', b'"foo2"'),
-        )
-
-    def test_features(self):
-        self.assertMerged(
-            BASE.replace(b'"b"', b'"c"').replace(b'    "a",\n', b""),
-            BASE.replace(b'    "a",\n', b""),
-            BASE.replace(b'"b"', b'"c"'),
-        )
-
-    def test_dependency_is_gone(self):
-        ours = BASE.replace(b'[dependencies.bar]\nversion = "1.2"\n\n', b"")
-        self.assertMerged(ours, BASE.replace(b'"1.2"', b'"1"'), ours)
-
-    def test_invalid(self):
-        self.assertRaises(TomlConflict, merge_toml, BASE, BASE + b"x", b"[[")
-
-    def test_python_requirements(self):
-        base = b'[project]\ndependencies = ["a>=1", "b"]\n'
-        self.assertEqual(
-            b'[project]\ndependencies = ["b"]\n',
-            merge_toml(
-                base,
-                base.replace(b'"a>=1", ', b""),
-                base.replace(b"a>=1", b"a>=2"),
-            ),
-        )
-        self.assertRaises(
-            TomlConflict,
-            merge_toml,
-            base,
-            base.replace(b"a>=1", b"a"),
-            base.replace(b"a>=1", b"a>=2"),
-        )
 
 
 class PatchedPathsTests(TestCase):

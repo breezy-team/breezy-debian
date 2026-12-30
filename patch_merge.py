@@ -28,9 +28,8 @@ import os
 import re
 import subprocess
 import tempfile
-import tomllib
 from collections.abc import Callable, Iterator
-from typing import Any, Optional
+from typing import Optional
 
 from merge3 import Merge3
 
@@ -44,10 +43,6 @@ class PatchMergeConflict(Exception):
         super().__init__(f"{path}: {reason}")
         self.path = path
         self.reason = reason
-
-
-class TomlConflict(Exception):
-    """Two sets of changes to a TOML document conflict."""
 
 
 def patched_paths(patch: bytes) -> list[str]:
@@ -67,194 +62,6 @@ def patched_paths(patch: bytes) -> list[str]:
     return paths
 
 
-def _requirement_bounds(requirement: str) -> tuple[tuple, Optional[tuple]]:
-    """Return the first version that a Cargo requirement allows, and its limit."""
-    lower: tuple = (0,)
-    upper: Optional[tuple] = None
-    for part in requirement.split(","):
-        part = part.strip()
-        if part == "*":
-            continue
-        m = re.fullmatch(r"(\^|~|=|>=|<=|<|>)?\s*(\d+(?:\.\d+)*)(\.\*)?", part)
-        if m is None:
-            raise TomlConflict(f"unsupported requirement {requirement!r}")
-        op = m.group(1)
-        version = tuple(int(x) for x in m.group(2).split("."))
-        start: tuple = version
-        end: Optional[tuple] = None
-        if m.group(3):
-            end = version[:-1] + (version[-1] + 1,)
-        elif op in (None, "^"):
-            i = next((i for i, x in enumerate(version) if x), len(version) - 1)
-            end = version[:i] + (version[i] + 1,)
-        elif op == "~":
-            minor = version[:2]
-            end = minor[:-1] + (minor[-1] + 1,)
-        elif op == "=":
-            end = version + (0, 0, 1)
-        elif op == "<":
-            start, end = (0,), version
-        elif op == "<=":
-            start, end = (0,), version + (0, 0, 1)
-        lower = max(lower, start)
-        if end is not None:
-            upper = end if upper is None else min(upper, end)
-    return lower, upper
-
-
-def _requirements_overlap(a: str, b: str) -> bool:
-    (a_lower, a_upper), (b_lower, b_upper) = (
-        _requirement_bounds(a),
-        _requirement_bounds(b),
-    )
-    return (a_upper is None or b_lower < a_upper) and (
-        b_upper is None or a_lower < b_upper
-    )
-
-
-def _is_cargo_requirement(path: tuple[str, ...]) -> bool:
-    if len(path) >= 3 and path[-1] == "version":
-        path = path[:-1]
-    return len(path) >= 2 and path[-2].endswith("dependencies")
-
-
-def _element_key(value: Any) -> str:
-    if isinstance(value, dict):
-        return repr([(k, value[k]) for k in ("name", "path") if k in value])
-    return repr(value)
-
-
-def _element_name(value: Any) -> Optional[str]:
-    """Return the name in e.g. a Python requirement."""
-    if not isinstance(value, str):
-        return None
-    m = re.match(r"[A-Za-z0-9._/:-]+", value)
-    return m.group(0) if m else None
-
-
-def _merge_lists(base: list, patched: list, ours: list, path) -> list:
-    base_by_key = {_element_key(x): x for x in base}
-    patched_by_key = {_element_key(x): x for x in patched}
-    if any(
-        len(keys) != len(values)
-        for keys, values in [(base_by_key, base), (patched_by_key, patched)]
-    ):
-        raise TomlConflict(f"{'.'.join(path)}: duplicate elements")
-    ours_keys = {_element_key(x) for x in ours}
-    added = [x for k, x in patched_by_key.items() if k not in base_by_key]
-    # Elements that the patch removes, but that upstream changed.
-    changed = {
-        _element_name(x)
-        for k, x in base_by_key.items()
-        if k not in patched_by_key and k not in ours_keys
-    } - {None}
-    if changed & {_element_name(x) for x in added}:
-        raise TomlConflict(f"{'.'.join(path)}: both changed {sorted(changed)}")
-
-    ret = []
-    for value in ours:
-        key = _element_key(value)
-        if key in base_by_key:
-            if key not in patched_by_key:
-                continue
-            value = merge_values(
-                base_by_key[key], patched_by_key[key], value, path + (key,)
-            )
-        elif _element_name(value) in changed:
-            continue
-        ret.append(value)
-    return ret + [x for x in added if _element_key(x) not in ours_keys]
-
-
-def merge_values(base: Any, patched: Any, ours: Any, path: tuple[str, ...] = ()) -> Any:
-    """Apply the changes from base to patched to ours, for parsed TOML."""
-    if patched == base or patched == ours:
-        return ours
-    if ours == base:
-        return patched
-    if all(isinstance(x, dict) for x in (base, patched, ours)):
-        ret = {k: v for k, v in ours.items() if k in patched or k not in base}
-        for key, value in patched.items():
-            if key not in base:
-                if ours.get(key, value) != value:
-                    raise TomlConflict(f"{'.'.join(path + (key,))}: both added")
-                ret[key] = value
-            elif value != base[key] and key in ours:
-                ret[key] = merge_values(base[key], value, ours[key], path + (key,))
-        return ret
-    if all(isinstance(x, list) for x in (base, patched, ours)):
-        return _merge_lists(base, patched, ours, path)
-    if (
-        isinstance(patched, str)
-        and isinstance(ours, str)
-        and _is_cargo_requirement(path)
-        and _requirements_overlap(patched, ours)
-    ):
-        return patched
-    raise TomlConflict(
-        f"{'.'.join(path)}: changed from {base!r} to {ours!r}, "
-        f"and to {patched!r} in the patch"
-    )
-
-
-def _update_container(container, value) -> None:
-    """Change a tomlkit container, leaving what is the same alone."""
-    if isinstance(value, dict):
-        for key in [k for k in container if k not in value]:
-            del container[key]
-        for key, new in value.items():
-            if key in container and _same_kind(container[key], new):
-                if container[key] != new:
-                    _update_container(container[key], new)
-            else:
-                container[key] = new
-        return
-    keys = [_element_key(x) for x in value]
-    for i in reversed(range(len(container))):
-        if _element_key(container[i]) not in keys:
-            del container[i]
-    for i, new in enumerate(value):
-        if i == len(container):
-            container.append(new)
-        elif container[i] != new:
-            if _same_kind(container[i], new):
-                _update_container(container[i], new)
-            else:
-                container[i] = new
-
-
-def _same_kind(a, b) -> bool:
-    return any(isinstance(a, kind) and isinstance(b, kind) for kind in (dict, list))
-
-
-def merge_toml(base: bytes, patched: bytes, ours: bytes) -> bytes:
-    """Apply the changes from base to patched to ours, for TOML documents.
-
-    Raises:
-      TomlConflict: if the changes conflict
-    """
-    import tomlkit
-    from tomlkit.exceptions import TOMLKitError
-
-    try:
-        values = [tomllib.loads(x.decode()) for x in (base, patched, ours)]
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
-        raise TomlConflict(str(e)) from e
-    merged = merge_values(*values)
-    if merged == values[2]:
-        return ours
-    try:
-        document = tomlkit.parse(ours.decode())
-        _update_container(document, merged)
-        text = document.as_string()
-        written = tomllib.loads(text)
-    except (TOMLKitError, tomllib.TOMLDecodeError) as e:
-        raise TomlConflict(f"unable to edit: {e}") from e
-    if written != merged:
-        raise TomlConflict("unable to edit: the result differs")
-    return text.encode()
-
-
 def merge_file(path: str, base: bytes, patched: bytes, ours: bytes) -> bytes:
     """Apply the changes from base to patched to ours.
 
@@ -264,12 +71,7 @@ def merge_file(path: str, base: bytes, patched: bytes, ours: bytes) -> bytes:
     merge = Merge3(*[x.splitlines(True) for x in (base, ours, patched)])
     if not any(region[0] == "conflict" for region in merge.merge_regions()):
         return b"".join(merge.merge_lines())
-    if not path.endswith(".toml"):
-        raise PatchMergeConflict(path, "conflicting changes")
-    try:
-        return merge_toml(base, patched, ours)
-    except TomlConflict as e:
-        raise PatchMergeConflict(path, str(e)) from e
+    raise PatchMergeConflict(path, "conflicting changes")
 
 
 def read_file(directory: str, path: str) -> Optional[bytes]:

@@ -78,19 +78,24 @@ version = "7"
 version = "1"
 """
 
-PORTED_PATCH = """\
---- a/deps.toml
-+++ b/deps.toml
-@@ -1,8 +1,5 @@
- [dependencies.bar]
- version = "1"
- 
--[dependencies.foo]
--version = "7"
--
- [dependencies.blah]
- version = "1"
+# Upstream changed a line between the two that the patch changes.
+LINES = "1\n2\n3\n4\n5\n6\n7\n"
+NEW_LINES = LINES.replace("4", "four")
+LINES_PATCH = """\
+--- a/lines
++++ b/lines
+@@ -1,7 +1,7 @@
+ 1
+-2
++two
+ 3
+ 4
+ 5
+-6
++six
+ 7
 """
+PORTED_PATCH = LINES_PATCH.replace(" 4\n", " four\n")
 
 
 class RefreshQuiltPatchesTests(TestCaseWithTransport):
@@ -165,13 +170,11 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
         self.assertFileEqual(REMOVE_DEPENDENCY_PATCH, "debian/patches/fix.patch")
 
     def test_port_with_old_tree(self):
-        tree = self.make_tree({"fix.patch": REMOVE_DEPENDENCY_PATCH})
-        self.build_tree_contents([("deps.toml", DEPENDENCY.replace("7", "6"))])
-        patch = REMOVE_DEPENDENCY_PATCH.replace("deps", "deps.toml")
-        self.build_tree_contents([("debian/patches/fix.patch", patch)])
+        tree = self.make_tree({"fix.patch": LINES_PATCH})
+        self.build_tree_contents([("lines", LINES)])
         tree.smart_add(["."])
         old_revid = tree.commit("Old.", committer="Joe Example <joe@example.com>")
-        self.build_tree_contents([("deps.toml", DEPENDENCY)])
+        self.build_tree_contents([("lines", NEW_LINES)])
         tree.commit("New.", committer="Joe Example <joe@example.com>")
         with tree.lock_write():
             refresh_quilt_patches(
@@ -179,7 +182,7 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
                 committer="Joe Example <joe@example.com>",
                 old_tree=tree.branch.repository.revision_tree(old_revid),
             )
-        self.assertFileEqual(DEPENDENCY, "deps.toml")
+        self.assertFileEqual(NEW_LINES, "lines")
         with open("debian/patches/fix.patch") as f:
             self.assertEqual(PORTED_PATCH.splitlines()[2:], f.read().splitlines()[4:])
         with tree.lock_read():
@@ -210,7 +213,7 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             {
                 "present.patch": PATCH,
                 "gone.patch": OTHER_PATCH,
-                "port.patch": REMOVE_DEPENDENCY_PATCH.replace("deps", "deps.toml"),
+                "port.patch": LINES_PATCH,
             }
         )
         self.build_tree_contents(
@@ -218,10 +221,10 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
                 ("old/",),
                 ("old/a", "old\n"),
                 ("old/b", "b\n"),
-                ("old/deps.toml", DEPENDENCY.replace("7", "6")),
+                ("old/lines", LINES),
                 ("new/",),
                 ("new/a", "new\n"),
-                ("new/deps.toml", DEPENDENCY),
+                ("new/lines", NEW_LINES),
             ]
         )
         with PatchMerger(lambda path: read_file("old", path), old_patches(tree)) as m:
