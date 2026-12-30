@@ -102,14 +102,24 @@ def _merge_values(base: Any, this: Any, other: Any, path: tuple[str, ...]) -> An
     )
 
 
+def _merge_added(this: Any, other: Any, path: tuple[str, ...]) -> Any:
+    """Merge a value that both sides added."""
+    if isinstance(this, dict) and isinstance(other, dict):
+        merged = _merge_tables({}, this, other, path)
+        # Entries from different sides may not make sense together.
+        if merged in (this, other):
+            return merged
+    elif this == other:
+        return this
+    raise TomlConflict(f"{'.'.join(path)}: both added")
+
+
 def _merge_tables(base: dict, this: dict, other: dict, path: tuple[str, ...]) -> dict:
     ret = {}
     for key, value in this.items():
         key_path = path + (key,)
         if key not in base:
-            if other.get(key, value) != value:
-                raise TomlConflict(f"{'.'.join(key_path)}: both added")
-            ret[key] = value
+            ret[key] = _merge_added(value, other.get(key, value), key_path)
         elif key in other:
             ret[key] = _merge_values(base[key], value, other[key], key_path)
         else:

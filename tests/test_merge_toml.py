@@ -111,6 +111,16 @@ class MergeTomlTests(TestCase):
     def test_both_added(self):
         self.assertConflict("new: both added", b"new = 1\n" + BASE, b"new = 2\n" + BASE)
 
+    def test_both_added_table(self):
+        small = BASE + b"\n[new]\na = 1\n"
+        large = BASE + b"\n[new]\nb = 1\na = 1\n"
+        self.assertMerged(large, large, small)
+        self.assertConflict(
+            "new: both added",
+            BASE + b"\n[new]\na = 1\nc = 1\n",
+            large,
+        )
+
     def test_invalid(self):
         self.assertRaises(tomllib.TOMLDecodeError, merge_toml, BASE, BASE, b"[[")
 
