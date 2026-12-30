@@ -18,9 +18,17 @@
 #    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #
 
+import os
+
 from ....tests import TestCaseWithTransport
 from ....tests.features import ExecutableFeature
-from ..quilt_refresh import QuiltPatchDoesNotApply, refresh_quilt_patches
+from ..patch_merge import PatchMerger, read_file
+from ..quilt_refresh import (
+    QuiltPatchDoesNotApply,
+    old_patches,
+    refresh_patches,
+    refresh_quilt_patches,
+)
 
 quilt_feature = ExecutableFeature("quilt")
 
@@ -70,11 +78,32 @@ version = "7"
 version = "1"
 """
 
+# Upstream changed a line between the two that the patch changes.
+LINES = "1\n2\n3\n4\n5\n6\n7\n"
+NEW_LINES = LINES.replace("4", "four")
+LINES_PATCH = """\
+--- a/lines
++++ b/lines
+@@ -1,7 +1,7 @@
+ 1
+-2
++two
+ 3
+ 4
+ 5
+-6
++six
+ 7
+"""
+PORTED_PATCH = LINES_PATCH.replace(" 4\n", " four\n")
+
 
 class RefreshQuiltPatchesTests(TestCaseWithTransport):
     def setUp(self):
         super().setUp()
         self.requireFeature(quilt_feature)
+        self.overrideEnv("DEBFULLNAME", "Joe Example")
+        self.overrideEnv("DEBEMAIL", "joe@example.com")
 
     def make_tree(self, patches, format=None):
         tree = self.make_branch_and_tree(".", format=format)
@@ -97,7 +126,9 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
     def test_drop_only_patch(self):
         tree = self.make_tree({"fix.patch": PATCH})
         with tree.lock_write():
-            refresh_quilt_patches(tree, committer="Joe Example <joe@example.com>")
+            refresh_quilt_patches(
+                tree, tree.basis_tree(), committer="Joe Example <joe@example.com>"
+            )
         self.assertFalse(tree.has_filename("debian/patches"))
         with tree.lock_read():
             self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
@@ -105,7 +136,9 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
     def test_drop_only_patch_git(self):
         tree = self.make_tree({"fix.patch": PATCH}, format="git")
         with tree.lock_write():
-            refresh_quilt_patches(tree, committer="Joe Example <joe@example.com>")
+            refresh_quilt_patches(
+                tree, tree.basis_tree(), committer="Joe Example <joe@example.com>"
+            )
         self.assertFalse(tree.has_filename("debian/patches"))
         with tree.lock_read():
             self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
@@ -113,7 +146,9 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
     def test_drop_one_patch(self):
         tree = self.make_tree({"fix.patch": PATCH, "other.patch": OTHER_PATCH})
         with tree.lock_write():
-            refresh_quilt_patches(tree, committer="Joe Example <joe@example.com>")
+            refresh_quilt_patches(
+                tree, tree.basis_tree(), committer="Joe Example <joe@example.com>"
+            )
         self.assertFileEqual("other.patch\n", "debian/patches/series")
         self.assertFalse(tree.has_filename("debian/patches/fix.patch"))
 
@@ -127,8 +162,77 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
                 QuiltPatchDoesNotApply,
                 refresh_quilt_patches,
                 tree,
+                tree.basis_tree(),
                 committer="Joe Example <joe@example.com>",
             )
         self.assertEqual("fix.patch", e.patch_name)
         self.assertEqual(revid, tree.last_revision())
         self.assertFileEqual(REMOVE_DEPENDENCY_PATCH, "debian/patches/fix.patch")
+
+    def test_port_with_old_tree(self):
+        tree = self.make_tree({"fix.patch": LINES_PATCH})
+        self.build_tree_contents([("lines", LINES)])
+        tree.smart_add(["."])
+        old_revid = tree.commit("Old.", committer="Joe Example <joe@example.com>")
+        self.build_tree_contents([("lines", NEW_LINES)])
+        tree.commit("New.", committer="Joe Example <joe@example.com>")
+        with tree.lock_write():
+            refresh_quilt_patches(
+                tree,
+                committer="Joe Example <joe@example.com>",
+                old_tree=tree.branch.repository.revision_tree(old_revid),
+            )
+        self.assertFileEqual(NEW_LINES, "lines")
+        with open("debian/patches/fix.patch") as f:
+            self.assertEqual(PORTED_PATCH.splitlines()[2:], f.read().splitlines()[4:])
+        with tree.lock_read():
+            self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
+
+    def test_file_is_gone(self):
+        tree = self.make_tree({"fix.patch": OTHER_PATCH, "other.patch": PATCH})
+        self.build_tree_contents([("a", "old\n")])
+        old_revid = tree.commit("Old.", committer="Joe Example <joe@example.com>")
+        tree.remove(["b"], keep_files=False, force=True)
+        tree.commit("New.", committer="Joe Example <joe@example.com>")
+        with tree.lock_write():
+            refresh_quilt_patches(
+                tree,
+                committer="Joe Example <joe@example.com>",
+                old_tree=tree.branch.repository.revision_tree(old_revid),
+            )
+        self.assertFileEqual("other.patch\n", "debian/patches/series")
+        self.assertFileEqual(
+            CHANGELOG.replace(
+                "release.\n", "release.\n  * Drop patch fix.patch, no longer needed.\n"
+            ),
+            "debian/changelog",
+        )
+
+    def test_refresh_patches_without_source(self):
+        tree = self.make_tree(
+            {
+                "present.patch": PATCH,
+                "gone.patch": OTHER_PATCH,
+                "port.patch": LINES_PATCH,
+            }
+        )
+        self.build_tree_contents(
+            [
+                ("old/",),
+                ("old/a", "old\n"),
+                ("old/b", "b\n"),
+                ("old/lines", LINES),
+                ("new/",),
+                ("new/a", "new\n"),
+                ("new/lines", NEW_LINES),
+            ]
+        )
+        with PatchMerger(lambda path: read_file("old", path), old_patches(tree)) as m:
+            dropped = refresh_patches("debian/patches", os.path.abspath("new"), m)
+        self.assertEqual(
+            {"present.patch": "present upstream", "gone.patch": "no longer needed"},
+            dropped,
+        )
+        self.assertEqual(["port.patch", "series"], sorted(os.listdir("debian/patches")))
+        self.assertFileEqual("port.patch\n", "debian/patches/series")
+        self.assertFileEqual(PORTED_PATCH, "debian/patches/port.patch")
