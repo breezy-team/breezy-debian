@@ -38,7 +38,7 @@ from debmutate.debcargo import parse_debcargo_source_name
 
 from ...errors import BzrError
 from ...workingtree import WorkingTree
-from .patch_merge import PatchMerger, lazy_reader
+from .patch_merge import PatchMerger
 from .quilt_refresh import old_patches, refresh_patches
 from .source_distiller import DebcargoError, cargo_translate_dashes
 from .util import find_changelog
@@ -183,8 +183,7 @@ def update_crate(
                     old_crate_version,
                 )
 
-            read_old = lazy_reader(os.path.join(td, "old-source"), unpack_old)
-            with PatchMerger(read_old, old_patches(tree, subpath)) as merger:
+            with PatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
                 dropped = refresh_patches(patches_path, source_dir, merger)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
