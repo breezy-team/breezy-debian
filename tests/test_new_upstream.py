@@ -179,9 +179,9 @@ class DebcargoTests(TestCaseWithTransport):
         for name, contents in crate.items():
             with open(os.path.join(crate_dir, name), "w") as f:
                 f.write(contents)
+        os.makedirs("debian/patches", exist_ok=True)
         self.build_tree_contents(
             [
-                ("debian/patches/",),
                 ("debian/patches/series", "".join(f"{name}\n" for name in patches)),
             ]
             + [(f"debian/patches/{name}", text) for name, text in patches.items()]
@@ -288,6 +288,62 @@ fi
         self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
         with open("debian/changelog") as f:
             self.assertEqual("0.2.0+ds-0ubuntu1", str(Changelog(f).version))
+
+    # Like debcargo, this leaves the generated patches if the others don't apply.
+    GENERATED_PATCHES = """#!/bin/sh -e
+if [ "$1" = package ]; then
+    patches=$(dirname "$3")/patches
+    rm -rf "$patches/auto"
+    mkdir -p "$patches/auto"
+    printf '%s\\n' '--- a/b' '+++ b/b' '@@ -1 +1 @@' "-$7" '+auto' \\
+        > "$patches/auto/auto-remove-features.patch"
+    (echo auto/auto-remove-features.patch; grep -v ^auto/ "$patches/series") \\
+        > "$patches/series.new" || true
+    mv "$patches/series.new" "$patches/series"
+    if grep -q "^ d = 3$" "$patches/change.patch"; then
+        mkdir -p "$5/debian"
+        cp -r "$patches" "$5/debian/patches"
+        exit 1
+    fi
+fi
+"""
+
+    def add_generated_patch(self, patches):
+        script = self.OLD_CRATE.replace(
+            "    exit\n", '    echo 0.1.0 > "$5/b"\n    exit\n'
+        )
+        script += self.GENERATED_PATCHES.partition("\n")[2]
+        self.install_debcargo(FAKE_DEBCARGO.replace("#!/bin/sh -e\n", script, 1))
+        auto = "--- a/b\n+++ b/b\n@@ -1 +1 @@\n-%s\n+auto\n"
+        os.makedirs("debian/patches/auto")
+        self.add_patches(
+            {"auto/auto-remove-features.patch": auto % "0.1.0", **patches},
+            {"Cargo.toml": self.NEW_CARGO_TOML, "b": "0.2.0\n"},
+        )
+        return auto % "0.2.0"
+
+    def test_generated_patch(self):
+        generated = self.add_generated_patch({"change.patch": self.CHANGE_PATCH % 3})
+        self.assertEqual(0, main([]))
+        self.assertFileEqual(
+            generated, "debian/patches/auto/auto-remove-features.patch"
+        )
+        self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
+        self.assertFileEqual(
+            "auto/auto-remove-features.patch\nchange.patch\n", "debian/patches/series"
+        )
+        self.assertFalse(self.tree.has_changes())
+
+    def test_generated_patch_other_fails(self):
+        patch = self.CHANGE_PATCH % 3
+        self.add_generated_patch({"change.patch": patch.replace("b = 1\n", "b = 2\n")})
+        self.assertEqual(1, main([]))
+        self.assertResult(
+            "quilt-patch-port-failed",
+            "Unable to port patch change.patch: "
+            "does not apply to the old version either",
+        )
+        self.assertFalse(self.tree.has_changes())
 
     def test_port_patch_yanked(self):
         self.install_debcargo_with_old_crate()

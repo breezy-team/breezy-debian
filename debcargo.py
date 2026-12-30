@@ -25,7 +25,9 @@ the crate when building the source package.
 """
 
 import json
+import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -44,6 +46,9 @@ from .source_distiller import DebcargoError, cargo_translate_dashes
 from .util import find_changelog
 
 INDEX_URL = "https://index.crates.io/"
+
+# Where debcargo writes patches, e.g. to remove features.
+GENERATED_PATCHES = "auto/"
 
 
 class DebcargoUnsupported(BzrError):
@@ -133,6 +138,49 @@ def run_debcargo(
         raise DebcargoError() from e
 
 
+def regenerate_patches(
+    debian_path: str, patches_path: str, crate: str, version: str
+) -> None:
+    """Create a copy of the patches, with those that debcargo generates updated.
+
+    Args:
+      debian_path: Path to the packaging, which isn't changed
+      patches_path: Directory to create
+      crate: Name of the crate
+      version: Version of the crate to generate patches for
+    """
+    with tempfile.TemporaryDirectory() as td:
+        overlay_path = os.path.join(td, "debian")
+        shutil.copytree(debian_path, overlay_path)
+        output_path = os.path.join(td, "package")
+        try:
+            run_debcargo(
+                "package",
+                os.path.join(overlay_path, "debcargo.toml"),
+                output_path,
+                crate,
+                version,
+            )
+        except DebcargoError:
+            # Expected if other patches no longer apply. debcargo then leaves the
+            # new patches in the output, if it generated any.
+            logging.info("Patches of %s need to be refreshed.", crate)
+        new_patches_path = os.path.join(output_path, "debian", "patches")
+        if os.path.exists(new_patches_path):
+            shutil.copytree(new_patches_path, patches_path)
+            return
+    shutil.copytree(
+        os.path.join(debian_path, "patches"),
+        patches_path,
+        ignore=shutil.ignore_patterns("auto"),
+    )
+    series_path = os.path.join(patches_path, "series")
+    with open(series_path) as f:
+        lines = [line for line in f if not line.startswith(GENERATED_PATCHES)]
+    with open(series_path, "w") as f:
+        f.writelines(lines)
+
+
 def update_crate(
     tree: WorkingTree,
     subpath: str = "",
@@ -188,8 +236,15 @@ def update_crate(
                     old_crate_version,
                 )
 
+            new_patches_path = os.path.join(td, "patches")
+            regenerate_patches(
+                tree.abspath(debian_path), new_patches_path, crate, new_version
+            )
             with PatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
-                dropped = refresh_patches(patches_path, source_dir, merger)
+                dropped = refresh_patches(new_patches_path, source_dir, merger)
+            shutil.rmtree(patches_path)
+            if os.path.exists(new_patches_path):
+                shutil.copytree(new_patches_path, patches_path)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
             "package",
