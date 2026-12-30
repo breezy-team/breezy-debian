@@ -58,6 +58,15 @@ class QuiltPatchDoesNotApply(Exception):
         self.error_lines = error_lines
 
 
+class QuiltPatchPortFailure(Exception):
+    """A patch no longer applies, and can't be ported to the new version."""
+
+    def __init__(self, patch_name: str, reason: str):
+        super().__init__(f"Unable to port patch {patch_name}: {reason}")
+        self.patch_name = patch_name
+        self.reason = reason
+
+
 def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
     """Check whether a patch can be reverse-applied without any fuzz.
 
@@ -144,12 +153,12 @@ def refresh_quilt_patches(
             try:
                 _push_and_refresh(patches, name)
                 continue
-            except QuiltPatchDoesNotApply as e:
-                error = e
+            except QuiltPatchDoesNotApply:
+                pass
             if reverse_applies_exactly(patches, name):
                 reason = "present upstream"
             else:
-                contents = _port_patch(merger, name, local_tree.basedir, error)
+                contents = _port_patch(merger, name, local_tree.basedir)
                 if contents is not None:
                     path = os.path.join(patches.patches_dir, name)
                     local_tree.put_file_bytes_non_atomic(path, contents)
@@ -170,14 +179,11 @@ def refresh_quilt_patches(
         pass
 
 
-def _port_patch(
-    merger: PatchMerger, name: str, source_dir: str, error: QuiltPatchDoesNotApply
-) -> Optional[bytes]:
+def _port_patch(merger: PatchMerger, name: str, source_dir: str) -> Optional[bytes]:
     try:
         contents = merger.merge(name, source_dir)
     except PatchMergeConflict as e:
-        logging.info("Unable to port %s: %s", name, e)
-        raise error from e
+        raise QuiltPatchPortFailure(name, str(e)) from e
     if contents is not None:
         logging.info("Ported %s to the new version.", name)
     return contents
@@ -199,7 +205,7 @@ def refresh_patches(
       merger: used to port patches that no longer apply
     Returns: names of the patches that were dropped, with the reason
     Raises:
-      QuiltPatchDoesNotApply: if one of the patches doesn't apply
+      QuiltPatchPortFailure: if a patch no longer applies and can't be ported
     """
     new_patches_path = os.path.join(source_dir, PATCHES_DIR)
     shutil.copytree(patches_path, new_patches_path)
@@ -217,10 +223,8 @@ def refresh_patches(
                 continue
         try:
             quilt(["push", name])
-        except QuiltError as e:
-            contents = _port_patch(
-                merger, name, source_dir, QuiltPatchDoesNotApply(name, e)
-            )
+        except QuiltError:
+            contents = _port_patch(merger, name, source_dir)
             if contents is None:
                 quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
                 dropped[name] = "no longer needed"

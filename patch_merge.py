@@ -49,8 +49,14 @@ Entries = dict[str, tuple[int, bytes]]
 class PatchMergeConflict(Exception):
     """A patch can't be ported automatically."""
 
-    def __init__(self, path: str, reason: str):
-        super().__init__(f"{path}: {reason}")
+    def __init__(self, path: Optional[str], reason: str):
+        """Create a conflict.
+
+        Args:
+          path: the file that has a problem; None for the patch as a whole
+          reason: description of the problem
+        """
+        super().__init__(reason if path is None else f"{path}: {reason}")
         self.path = path
         self.reason = reason
 
@@ -152,7 +158,7 @@ class PatchMerger:
         self._tempdir.cleanup()
         return False
 
-    def _apply(self, name: str, patch: bytes) -> None:
+    def _apply(self, patch: bytes) -> None:
         """Apply a patch to the old source."""
         proc = subprocess.run(
             ["patch", "-p1", "-f", "-s", "-E", "-r-", "--no-backup-if-mismatch"],
@@ -162,7 +168,7 @@ class PatchMerger:
             stderr=subprocess.STDOUT,
         )
         if proc.returncode != 0:
-            raise PatchMergeConflict(name, "does not apply to the old version either")
+            raise PatchMergeConflict(None, "does not apply to the old version either")
 
     def merge(self, name: str, source_dir: str) -> Optional[bytes]:
         """Port a patch.
@@ -182,14 +188,14 @@ class PatchMerger:
         for old_name, patch in self._patches:
             if old_name == name:
                 break
-            self._apply(old_name, patch)
+            self._apply(patch)
         else:
-            raise PatchMergeConflict(name, "not in the old version")
+            raise PatchMergeConflict(None, "not in the old version")
         base = self._sources.add_directory(self._old)
-        self._apply(name, patch)
+        self._apply(patch)
         patched = self._sources.add_directory(self._old)
         if base == patched:
-            raise PatchMergeConflict(name, "does not change any files")
+            raise PatchMergeConflict(None, "does not change any files")
         diff = self._merge(base, patched, self._sources.add_directory(source_dir))
         if not diff:
             return None

@@ -231,7 +231,8 @@ class DebcargoTests(TestCaseWithTransport):
         )
         self.assertEqual(1, main([]))
         self.assertResult(
-            "quilt-patch-out-of-date", "Quilt patch fix.patch no longer applies"
+            "quilt-patch-port-failed",
+            "Unable to port patch fix.patch: does not apply to the old version either",
         )
         self.assertFalse(self.tree.has_changes())
 
