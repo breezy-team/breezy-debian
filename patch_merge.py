@@ -28,14 +28,18 @@ import os
 import re
 import subprocess
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator
 from typing import Optional
 
 from breezy.controldir import ControlDir, format_registry
 from breezy.merge import Merge3Merger
+from breezy.textfile import check_text_lines
 from breezy.tree import Tree, find_previous_path
 from dulwich.index import blob_from_path_and_stat, cleanup_mode, commit_tree
 from dulwich.objects import Commit
+from merge3 import Merge3
+from patiencediff import PatienceSequenceMatcher
 
 HEADER_END = re.compile(rb"^(diff |Index: |--- [^\n]*\n\+\+\+ )", re.M)
 
@@ -75,6 +79,49 @@ def _moved_to(path: str, base: Entries, new: Entries) -> Optional[str]:
         if stem(candidate) == stem(path):
             return candidate
     return None
+
+
+def _line_changes(old: list[bytes], new: list[bytes]) -> tuple[Counter, Counter]:
+    """Return the lines that were removed and added, ignoring empty lines."""
+    before = Counter(line for line in old if line.strip())
+    after = Counter(line for line in new if line.strip())
+    return before - after, after - before
+
+
+def _is_present(base: list[bytes], new: list[bytes], patched: list[bytes]) -> bool:
+    """Check whether upstream has made the same changes as a patch, among others."""
+    removed, added = _line_changes(base, patched)
+    upstream_removed, upstream_added = _line_changes(base, new)
+    # If a patch only removes lines, then upstream may have replaced them with
+    # something that has to be removed as well.
+    return bool(added) and added <= upstream_added and removed <= upstream_removed
+
+
+class _PatchedSourceMerger(Merge3Merger):
+    """Merger that ignores conflicts about changes that upstream has made too."""
+
+    def text_merge(self, trans_id, paths):
+        base, patched, new = [
+            self.get_lines(tree, path)
+            for tree, path in zip(
+                (self.base_tree, self.other_tree, self.this_tree), paths
+            )
+        ]
+        for lines in (base, patched, new):
+            check_text_lines(lines)
+        groups = Merge3(
+            base, new, patched, sequence_matcher=PatienceSequenceMatcher
+        ).merge_groups()
+        merged = []
+        for kind, *sides in groups:
+            if kind != "conflict":
+                merged += sides[0]
+            elif _is_present(*sides):
+                merged += sides[1]
+            else:
+                super().text_merge(trans_id, paths)
+                return
+        self.tt.create_file(merged, trans_id)
 
 
 class _SourceStore:
@@ -226,7 +273,7 @@ class PatchMerger:
         base_tree = self._sources.tree(base)
         patched_tree = self._sources.tree(patched)
         with base_tree.lock_read(), patched_tree.lock_read(), new_tree.lock_read():
-            merger = Merge3Merger(
+            merger = _PatchedSourceMerger(
                 new_tree,
                 new_tree,
                 base_tree,
