@@ -21,7 +21,7 @@ import logging
 import os
 import re
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Optional
 
@@ -74,6 +74,21 @@ def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
     except QuiltError as e:
         return e.stdout.rstrip().endswith("can be reverse-applied")
     raise AssertionError(f"{name} applies without fuzz, but not with it")
+
+
+def applies_exactly(patches: QuiltPatches, name: str) -> bool:
+    """Check whether a patch can be applied without any fuzz."""
+    kwargs = {
+        "working_dir": patches.tree.basedir,
+        "patches_dir": patches.patches_dir,
+        "series_file": patches.series_file,
+    }
+    try:
+        run_quilt(["push", "--fuzz=0", name], **kwargs)
+    except QuiltError:
+        return False
+    run_quilt(["pop"], **kwargs)
+    return True
 
 
 def drop_patch(local_tree: Tree, patches: QuiltPatches, name: str) -> list[str]:
@@ -134,12 +149,15 @@ def refresh_quilt_patches(
     old_tree: Tree,
     committer: Optional[str] = None,
     subpath: str = "",
+    applied_upstream: Optional[Callable[[bytes], bool]] = None,
 ) -> None:
     """Refresh the patches in a tree that has the upstream source.
 
     Args:
       old_tree: tree with the previous version, used to port patches that no
         longer apply
+      applied_upstream: checks whether upstream has applied a patch, so that it
+        can be dropped if it no longer applies
     """
     patches = QuiltPatches(local_tree, os.path.join(subpath, "debian/patches"))
     patches.upgrade()
@@ -148,21 +166,31 @@ def refresh_quilt_patches(
         partial(_read_file, old_tree), old_patches(old_tree, subpath)
     ) as merger:
         for name in patches.unapplied():
-            try:
-                _push_and_refresh(patches, name)
-                continue
-            except QuiltPatchDoesNotApply as e:
-                error = e
-            if reverse_applies_exactly(patches, name):
-                reason = "present upstream"
+            # If it still applies then upstream may have reverted it.
+            if (
+                applied_upstream is not None
+                and applied_upstream(
+                    local_tree.get_file_text(os.path.join(patches.patches_dir, name))
+                )
+                and not applies_exactly(patches, name)
+            ):
+                reason = "applied upstream"
             else:
-                contents = _port_patch(merger, name, local_tree.basedir, error)
-                if contents is not None:
-                    path = os.path.join(patches.patches_dir, name)
-                    local_tree.put_file_bytes_non_atomic(path, contents)
+                try:
                     _push_and_refresh(patches, name)
                     continue
-                reason = "no longer needed"
+                except QuiltPatchDoesNotApply as e:
+                    error = e
+                if reverse_applies_exactly(patches, name):
+                    reason = "present upstream"
+                else:
+                    contents = _port_patch(merger, name, local_tree.basedir, error)
+                    if contents is not None:
+                        path = os.path.join(patches.patches_dir, name)
+                        local_tree.put_file_bytes_non_atomic(path, contents)
+                        _push_and_refresh(patches, name)
+                        continue
+                    reason = "no longer needed"
             paths = drop_patch(local_tree, patches, name) + [changelog_path]
             with ChangelogEditor(local_tree.abspath(changelog_path)) as cl:
                 cl.add_entry([f"Drop patch {name}, {reason}."])

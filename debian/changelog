@@ -14,6 +14,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     merges.
   * deb-new-upstream: Refresh patches in branches that don't contain the
     upstream source.
+  * deb-new-upstream: Drop patches that come from an upstream commit or pull
+    request that is in the new version, if they no longer apply.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
