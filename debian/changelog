@@ -29,6 +29,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * Support building packages, and reconstructing upstream tarballs, with
     submodules that are not available.
   * Fix downloading of upstream sources with signed git tags using uscan.
+  * deb-new-upstream: Use the installed file mergers for Breezy when porting
+    patches.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

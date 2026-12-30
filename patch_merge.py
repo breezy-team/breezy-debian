@@ -33,6 +33,9 @@ from typing import Optional
 
 from merge3 import Merge3
 
+from ...merge import Merge3Merger, MergeFileHookParams, Merger
+from ...workingtree import WorkingTree
+
 HEADER_END = re.compile(rb"^(diff |Index: |--- [^\n]*\n\+\+\+ )", re.M)
 
 
@@ -62,7 +65,39 @@ def patched_paths(patch: bytes) -> list[str]:
     return paths
 
 
-def merge_file(path: str, base: bytes, patched: bytes, ours: bytes) -> bytes:
+def merge_with_hooks(
+    tree: WorkingTree, path: str, base: bytes, patched: bytes, ours: bytes
+) -> bytes:
+    """Apply the changes from base to patched to ours, with Breezy's file mergers.
+
+    Raises:
+      PatchMergeConflict: if there is no merger for the file, or it has conflicts
+    """
+    # The mergers only use this for the configuration of the branch.
+    merger = Merge3Merger(
+        tree, tree, tree, tree, this_branch=tree.branch, do_merge=False
+    )
+    params = MergeFileHookParams(
+        merger, (path, path, path), None, "file", "file", "conflict"
+    )
+    params.base_lines = base.splitlines(True)
+    params.this_lines = ours.splitlines(True)
+    params.other_lines = patched.splitlines(True)
+    for factory in Merger.hooks["merge_file_content"]:
+        hook = factory(merger)
+        if hook is None:
+            continue
+        status, lines = hook.merge_contents(params)
+        if status == "success":
+            return b"".join(lines)
+        if status != "not_applicable":
+            break
+    raise PatchMergeConflict(path, "conflicting changes")
+
+
+def merge_file(
+    tree: WorkingTree, path: str, base: bytes, patched: bytes, ours: bytes
+) -> bytes:
     """Apply the changes from base to patched to ours.
 
     Raises:
@@ -71,7 +106,7 @@ def merge_file(path: str, base: bytes, patched: bytes, ours: bytes) -> bytes:
     merge = Merge3(*[x.splitlines(True) for x in (base, ours, patched)])
     if not any(region[0] == "conflict" for region in merge.merge_regions()):
         return b"".join(merge.merge_lines())
-    raise PatchMergeConflict(path, "conflicting changes")
+    return merge_with_hooks(tree, path, base, patched, ours)
 
 
 def read_file(directory: str, path: str) -> Optional[bytes]:
@@ -131,16 +166,19 @@ class PatchMerger:
 
     def __init__(
         self,
+        tree: WorkingTree,
         read_old: Callable[[str], Optional[bytes]],
         patches: Iterator[tuple[str, bytes]],
     ):
         """Create a merger.
 
         Args:
+          tree: the packaging, which can have configuration for merging files
           read_old: returns the contents of a file in the old source, without
             patches applied; None if there is no such file
           patches: names and contents of the patches for the old source, in order
         """
+        self._tree = tree
         self._read_old = read_old
         self._patches = iter(patches)
 
@@ -216,7 +254,7 @@ class PatchMerger:
                 merged = patched
             else:
                 assert ours is not None
-                merged = merge_file(path, base, patched, ours)
+                merged = merge_file(self._tree, path, base, patched, ours)
             if merged != ours:
                 diffs.append(self._diff(path, ours, merged))
         if not diffs:

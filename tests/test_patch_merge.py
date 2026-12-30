@@ -19,7 +19,8 @@
 #
 import os
 
-from ....tests import TestCase, TestCaseInTempDir
+from ....merge import ConfigurableFileMerger, Merger
+from ....tests import TestCase, TestCaseWithTransport
 from ....tests.features import ExecutableFeature
 from ..patch_merge import (
     PatchMergeConflict,
@@ -43,7 +44,7 @@ class PatchedPathsTests(TestCase):
         )
 
 
-class PatchMergerTests(TestCaseInTempDir):
+class PatchMergerTests(TestCaseWithTransport):
     _test_needs_features = [patch_feature]
 
     header = b"Description: A change\n\n"
@@ -57,7 +58,9 @@ class PatchMergerTests(TestCaseInTempDir):
             ]
             + [("new/" + path, contents) for path, contents in files.items()]
         )
+        tree = self.make_branch_and_tree("packaging")
         with PatchMerger(
+            tree,
             lambda path: read_file("old", path),
             iter(patches or [("a.patch", self.header + patch)]),
         ) as merger:
@@ -79,6 +82,38 @@ class PatchMergerTests(TestCaseInTempDir):
             self.merge,
             self.PATCH,
             {"file": "1\n2\n3\n4\ncinq\n6\n"},
+        )
+
+    def use_merger(self, status, lines):
+        class FileMerger(ConfigurableFileMerger):
+            name_prefix = "test"
+            default_files = ["file"]
+
+            def merge_text(self, params):
+                self.sides = (params.base_lines, params.this_lines, params.other_lines)
+                mergers.append(self)
+                return status, lines
+
+        mergers = []
+        Merger.hooks.install_named_hook("merge_file_content", FileMerger, "test")
+        return mergers
+
+    def test_file_merger(self):
+        mergers = self.use_merger("success", [b"cinq\n", b"five\n"])
+        self.assertEqual(
+            self.header + b"--- a/file\n+++ b/file\n@@ -1 +1,2 @@\n cinq\n+five\n",
+            self.merge(self.PATCH, {"file": "cinq\n"}),
+        )
+        base = [b"%d\n" % i for i in range(1, 10)]
+        self.assertEqual(
+            [(base, [b"cinq\n"], base[:4] + [b"five\n"] + base[5:])],
+            [merger.sides for merger in mergers],
+        )
+
+    def test_file_merger_conflict(self):
+        self.use_merger("conflicted", [b"<<<<<<<\n"])
+        self.assertRaises(
+            PatchMergeConflict, self.merge, self.PATCH, {"file": "cinq\n"}
         )
 
     def test_present(self):

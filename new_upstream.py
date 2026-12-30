@@ -850,7 +850,7 @@ def refresh_packaging_only_patches(
         )
         source_dir = os.path.join(td, "new")
         unpack(new_upstream_version, source_dir)
-        with PatchMerger(read_old, old_patches(tree, subpath)) as merger:
+        with PatchMerger(tree, read_old, old_patches(tree, subpath)) as merger:
             dropped = refresh_patches(tree.abspath(patches_path), source_dir, merger)
     if dropped:
         with ChangelogEditor(

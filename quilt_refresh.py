@@ -145,7 +145,7 @@ def refresh_quilt_patches(
     patches.upgrade()
     changelog_path = os.path.join(subpath, "debian/changelog")
     with PatchMerger(
-        partial(_read_file, old_tree), old_patches(old_tree, subpath)
+        local_tree, partial(_read_file, old_tree), old_patches(old_tree, subpath)
     ) as merger:
         for name in patches.unapplied():
             try:
