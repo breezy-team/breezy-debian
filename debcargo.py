@@ -184,7 +184,7 @@ def update_crate(
                 )
 
             read_old = lazy_reader(os.path.join(td, "old-source"), unpack_old)
-            with PatchMerger(read_old, old_patches(tree, subpath)) as merger:
+            with PatchMerger(tree, read_old, old_patches(tree, subpath)) as merger:
                 dropped = refresh_patches(patches_path, source_dir, merger)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
