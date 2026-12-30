@@ -116,10 +116,10 @@ class DebcargoTests(TestCaseWithTransport):
         os.chmod(path, 0o755)
         self.overrideEnv("PATH", bin_dir + os.pathsep + os.environ["PATH"])
 
-    def set_versions(self, versions):
+    def set_versions(self, versions, yanked=("9.0.0",)):
         index = "".join(
-            json.dumps({"vers": v, "yanked": yanked}) + "\n"
-            for v, yanked in [(v, False) for v in versions] + [("9.0.0", True)]
+            json.dumps({"vers": v, "yanked": v in yanked}) + "\n"
+            for v in [*versions, *yanked]
         )
 
         def urlopen(url):
@@ -236,23 +236,14 @@ class DebcargoTests(TestCaseWithTransport):
         )
         self.assertFalse(self.tree.has_changes())
 
-    def test_port_patch(self):
-        self.install_debcargo(
-            FAKE_DEBCARGO.replace(
-                "#!/bin/sh -e\n",
-                """#!/bin/sh -e
+    OLD_CRATE = """#!/bin/sh -e
 if [ "$1 $7" = "extract 0.1.0" ]; then
     mkdir "$5"
     printf '[a]\\nb = 1\\nc = 2\\nd = 3\\ne = 4\\nf = 5\\n' > "$5/Cargo.toml"
     exit
 fi
-""",
-                1,
-            )
-        )
-        self.add_patches(
-            {
-                "change.patch": """\
+"""
+    CHANGE_PATCH = """\
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,6 @@
@@ -260,30 +251,64 @@ fi
 -b = 1
 +b = 10
  c = 2
- d = 3
+ d = %d
  e = 4
 -f = 5
 +f = 50
 """
-            },
-            {"Cargo.toml": "[a]\nb = 1\nc = 2\nd = 30\ne = 4\nf = 5\n"},
+    NEW_CARGO_TOML = "[a]\nb = 1\nc = 2\nd = 30\ne = 4\nf = 5\n"
+
+    def install_debcargo_with_old_crate(self, script=FAKE_DEBCARGO):
+        self.install_debcargo(script.replace("#!/bin/sh -e\n", self.OLD_CRATE, 1))
+
+    def set_changelog_version(self, version):
+        self.build_tree_contents(
+            [("debian/changelog", CHANGELOG.replace(b"0.1.0-1", version))]
+        )
+
+    def test_port_patch(self):
+        self.install_debcargo_with_old_crate()
+        self.add_patches(
+            {"change.patch": self.CHANGE_PATCH % 3},
+            {"Cargo.toml": self.NEW_CARGO_TOML},
         )
         self.assertEqual(0, main([]))
-        self.assertFileEqual(
-            """\
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -1,6 +1,6 @@
- [a]
--b = 1
-+b = 10
- c = 2
- d = 30
- e = 4
--f = 5
-+f = 50
-""",
-            "debian/patches/change.patch",
+        self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
+
+    def test_port_patch_repacked(self):
+        self.install_debcargo_with_old_crate(
+            FAKE_DEBCARGO.replace("($7-1)", "($7+ds-1)")
+        )
+        self.set_changelog_version(b"0.1.0+ds-1")
+        self.add_patches(
+            {"change.patch": self.CHANGE_PATCH % 3},
+            {"Cargo.toml": self.NEW_CARGO_TOML},
+        )
+        self.assertEqual(0, main(["--debian-revision=0ubuntu1"]))
+        self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
+        with open("debian/changelog") as f:
+            self.assertEqual("0.2.0+ds-0ubuntu1", str(Changelog(f).version))
+
+    def test_port_patch_yanked(self):
+        self.install_debcargo_with_old_crate()
+        self.set_versions(["0.2.0"], yanked=["0.1.0"])
+        self.add_patches(
+            {"change.patch": self.CHANGE_PATCH % 3},
+            {"Cargo.toml": self.NEW_CARGO_TOML},
+        )
+        self.assertEqual(0, main([]))
+        self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
+
+    def test_port_patch_unknown_version(self):
+        self.set_versions(["0.2.0"])
+        self.add_patches(
+            {"change.patch": self.CHANGE_PATCH % 3},
+            {"Cargo.toml": self.NEW_CARGO_TOML},
+        )
+        self.assertEqual(1, main([]))
+        self.assertResult(
+            "quilt-patch-port-failed",
+            "Unable to port patch change.patch: foo 0.1.0 is not on crates.io",
         )
 
     def test_debcargo_fails(self):
