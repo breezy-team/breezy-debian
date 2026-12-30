@@ -473,6 +473,22 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
         )
         self.assertPathExists("mydir/foo_1.0.orig.tar.gz")
 
+    def test_get_latest_version_perl_developer_release(self):
+        tags = self.tree.branch.tags
+        self.build_tree(["upstream/Makefile.PL"])
+        self.tree.add(["Makefile.PL"])
+        tags.set_tag("0.31", self.tree.commit("msg"))
+        tags.set_tag("0.31_001", self.tree.commit("msg"))
+        source = UpstreamBranchSource(self.tree.branch, {}, version_kind="release")
+        self.assertEqual(("0.31", "0.31"), source.get_latest_version("foo", None))
+
+    def test_get_latest_version_underscore(self):
+        tags = self.tree.branch.tags
+        tags.set_tag("1.31", self.tree.commit("msg"))
+        tags.set_tag("1.31_001", self.tree.commit("msg"))
+        source = UpstreamBranchSource(self.tree.branch, {}, version_kind="release")
+        self.assertEqual("1.31_001", source.get_latest_version("foo", None)[0])
+
     def test_fetch_tarballs_not_found(self):
         source = UpstreamBranchSource(self.tree.branch)
         self.tree.commit("msg")

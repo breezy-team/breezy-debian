@@ -92,6 +92,10 @@ class PreviousVersionTagMissing(BzrError):
         super().__init__(version=version, tag_name=tag_name)
 
 
+PERL_BUILD_FILES = ["Makefile.PL", "Build.PL", "dist.ini"]
+PERL_DEVELOPER_RELEASE_PATTERN = r"[0-9]+\.[0-9]+_[0-9]+"
+
+
 def upstream_tag_to_version(tag_name, package=None):
     """Take a tag name and return the upstream version, or None."""
     if tag_name.endswith("-release"):
@@ -568,11 +572,19 @@ class UpstreamBranchSource(UpstreamSource):
             )
         return version, mangled_version
 
+    def _is_perl_developer_release(self, version):
+        # Elsewhere an underscore can be part of a normal release, e.g. 1.8.0_402.
+        if re.fullmatch(PERL_DEVELOPER_RELEASE_PATTERN, version) is None:
+            return False
+        tree = self.upstream_branch.basis_tree()
+        return any(tree.has_filename(name) for name in PERL_BUILD_FILES)
+
     def get_latest_release_version(self, package, current_version):
         versions = list(self.get_recent_versions(package, current_version))
         if not versions:
             return None
-        return versions[-1]
+        final = [v for v in versions if not self._is_perl_developer_release(v[0])]
+        return (final or versions)[-1]
 
     def get_latest_version(self, package, current_version):
         if self.version_kind == "snapshot":
