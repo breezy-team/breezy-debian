@@ -25,7 +25,9 @@ the crate when building the source package.
 """
 
 import json
+import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -38,12 +40,15 @@ from debmutate.debcargo import parse_debcargo_source_name
 
 from ...errors import BzrError
 from ...workingtree import WorkingTree
-from .patch_merge import PatchMerger
+from .patch_merge import PatchMergeConflict, PatchMerger
 from .quilt_refresh import old_patches, refresh_patches
 from .source_distiller import DebcargoError, cargo_translate_dashes
 from .util import find_changelog
 
 INDEX_URL = "https://index.crates.io/"
+
+# Where debcargo writes patches, e.g. to remove features.
+GENERATED_PATCHES = "auto/"
 
 
 class DebcargoUnsupported(BzrError):
@@ -81,15 +86,17 @@ def index_path(crate: str) -> str:
     return f"{name[:2]}/{name[2:4]}/{name}"
 
 
-def crate_versions(crate: str) -> list[str]:
-    """Return the versions of a crate that haven't been yanked."""
+def crate_versions(crate: str) -> dict[str, bool]:
+    """Return the versions of a crate, and whether they have been yanked."""
     with urlopen(INDEX_URL + index_path(crate)) as f:
         entries = [json.loads(line) for line in f]
-    return [entry["vers"] for entry in entries if not entry["yanked"]]
+    return {entry["vers"]: entry["yanked"] for entry in entries}
 
 
-def find_crate_version(versions: Iterable[str], mangled: str) -> Optional[str]:
+def find_crate_version(versions: Iterable[str], upstream_version: str) -> Optional[str]:
     """Find the crate version that an upstream version was made from."""
+    # debcargo adds a suffix like +ds if it leaves out files.
+    mangled = upstream_version.split("+", 1)[0]
     return next((v for v in versions if mangle_version(v) == mangled), None)
 
 
@@ -131,6 +138,49 @@ def run_debcargo(
         raise DebcargoError() from e
 
 
+def regenerate_patches(
+    debian_path: str, patches_path: str, crate: str, version: str
+) -> None:
+    """Create a copy of the patches, with those that debcargo generates updated.
+
+    Args:
+      debian_path: Path to the packaging, which isn't changed
+      patches_path: Directory to create
+      crate: Name of the crate
+      version: Version of the crate to generate patches for
+    """
+    with tempfile.TemporaryDirectory() as td:
+        overlay_path = os.path.join(td, "debian")
+        shutil.copytree(debian_path, overlay_path)
+        output_path = os.path.join(td, "package")
+        try:
+            run_debcargo(
+                "package",
+                os.path.join(overlay_path, "debcargo.toml"),
+                output_path,
+                crate,
+                version,
+            )
+        except DebcargoError:
+            # Expected if other patches no longer apply. debcargo then leaves the
+            # new patches in the output, if it generated any.
+            logging.info("Patches of %s need to be refreshed.", crate)
+        new_patches_path = os.path.join(output_path, "debian", "patches")
+        if os.path.exists(new_patches_path):
+            shutil.copytree(new_patches_path, patches_path)
+            return
+    shutil.copytree(
+        os.path.join(debian_path, "patches"),
+        patches_path,
+        ignore=shutil.ignore_patterns("auto"),
+    )
+    series_path = os.path.join(patches_path, "series")
+    with open(series_path) as f:
+        lines = [line for line in f if not line.startswith(GENERATED_PATCHES)]
+    with open(series_path, "w") as f:
+        f.writelines(lines)
+
+
 def update_crate(
     tree: WorkingTree,
     subpath: str = "",
@@ -155,7 +205,9 @@ def update_crate(
         crate = cargo_translate_dashes(crate)
 
     versions = crate_versions(crate)
-    new_version = newest_version(versions, semver)
+    new_version = newest_version(
+        [version for version, yanked in versions.items() if not yanked], semver
+    )
     if new_version is None or Version(mangle_version(new_version)) <= Version(
         old_version
     ):
@@ -173,8 +225,9 @@ def update_crate(
 
             def unpack_old(directory: str) -> None:
                 if old_crate_version is None:
-                    os.mkdir(directory)
-                    return
+                    raise PatchMergeConflict(
+                        None, f"{crate} {old_version} is not on crates.io"
+                    )
                 run_debcargo(
                     "extract",
                     tree.abspath(config_path),
@@ -183,8 +236,15 @@ def update_crate(
                     old_crate_version,
                 )
 
+            new_patches_path = os.path.join(td, "patches")
+            regenerate_patches(
+                tree.abspath(debian_path), new_patches_path, crate, new_version
+            )
             with PatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
-                dropped = refresh_patches(patches_path, source_dir, merger)
+                dropped = refresh_patches(new_patches_path, source_dir, merger)
+            shutil.rmtree(patches_path)
+            if os.path.exists(new_patches_path):
+                shutil.copytree(new_patches_path, patches_path)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
             "package",
@@ -201,7 +261,9 @@ def update_crate(
         # Rather than UNRELEASED-FIXME-AUTOGENERATED-DEBCARGO.
         entry.distributions = "UNRELEASED"
         if debian_revision is not None:
-            entry.version = Version(f"{mangle_version(new_version)}-{debian_revision}")
+            entry.version = Version(
+                f"{entry.version.upstream_version}-{debian_revision}"
+            )
         for name, reason in dropped.items():
             editor.add_entry([f"Drop patch {name}, {reason}."])
     tree.smart_add([tree.abspath(debian_path)])
