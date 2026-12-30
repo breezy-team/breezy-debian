@@ -227,7 +227,9 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
                 ("new/lines", NEW_LINES),
             ]
         )
-        with PatchMerger(lambda path: read_file("old", path), old_patches(tree)) as m:
+        with PatchMerger(
+            tree, lambda path: read_file("old", path), old_patches(tree)
+        ) as m:
             dropped = refresh_patches("debian/patches", os.path.abspath("new"), m)
         self.assertEqual(
             {"present.patch": "present upstream", "gone.patch": "no longer needed"},
