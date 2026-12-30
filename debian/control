@@ -23,6 +23,8 @@ Build-Depends-Indep: brz (>= 3.3~),
                      python3-subunit,
                      python3-testtools,
                      python3-yaml,
+                     patch,
+                     python3-merge3,
                      quilt
 Vcs-Git: https://salsa.debian.org/breezy-team/breezy-debian.git
 Vcs-Browser: https://salsa.debian.org/breezy-team/breezy-debian
@@ -43,6 +45,8 @@ Depends: brz (>= 3.3~),
          python3-debmutate (>= 0.34),
          python3-psycopg2,
          python3-yaml,
+         patch,
+         python3-merge3,
          quilt,
          ${misc:Depends},
          ${python3:Depends}

@@ -623,6 +623,23 @@ class UpstreamBranchSourceTests(TestCaseWithTransport):
             ("2.1+bzr2", "2.1+bzr2"), source.get_latest_version("foo", "2.1")
         )
 
+    def test_version_on_other_branch(self):
+        base = self.tree.commit("msg")
+        other = self.tree.controldir.sprout("other").open_workingtree()
+        revid = other.commit("on other branch")
+        self.tree.commit("on main branch")
+        self.tree.branch.repository.fetch(other.branch.repository, revid)
+        self.tree.branch.tags.set_tag("1.1", revid)
+        self.tree.branch.repository.supports_random_access = False
+        local_repo = self.make_repository("local")
+        source = UpstreamBranchSource.from_branch(
+            self.tree.branch, local_dir=local_repo.controldir
+        )
+        self.assertFalse(local_repo.has_revision(revid))
+        self.assertEqual({None: (revid, "")}, source.version_as_revisions("foo", "1.1"))
+        self.assertTrue(local_repo.has_revision(revid))
+        self.assertTrue(local_repo.has_revision(base))
+
 
 class LazyUpstreamBranchSourceTests(TestCaseWithTransport):
     """Tests for LazyUpstreamBranchSource."""
@@ -1199,6 +1216,19 @@ upstream-tag = blah-%(version%~%-)s
         )
         self.source = GitPristineTarSource.from_tree(self.tree)
         self.assertEqual(self.source.tag_name("0.1~1"), "blah-0.1_1")
+
+    def test_reconstruct_timestamps(self):
+        for timestamp, name in [(1000, "a"), (2000, "b")]:
+            self.build_tree(["unstable/" + name])
+            self.tree.add([name])
+            revid = self.tree.commit(name, timestamp=timestamp, timezone=0)
+        self.tree.branch.tags.set_tag("upstream/1.0", revid)
+        path = self.source.reconstruct_pristine_tar("foo", "1.0", None, ".")
+        with tarfile.open(path) as t:
+            self.assertEqual(
+                {"a": 2000, "b": 2000},
+                {os.path.basename(m.name): m.mtime for m in t if m.isfile()},
+            )
 
     def test_upstream_tag_name(self):
         upstream_v_no = "0.1"

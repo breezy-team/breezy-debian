@@ -7,6 +7,16 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * deb-new-upstream: Support packages that use debcargo.
   * Fix building of packages that use debcargo without python3-toml
     installed, or in a directory on another filesystem.
+  * deb-new-upstream: Don't drop patches that can only be reverse-applied
+    with fuzz.
+  * Don't restore the owner of files when extracting upstream tarballs as
+    root, which fails in user namespaces.
+  * Speed up reconstructing upstream tarballs in git without pristine-tar data
+    considerably, by using the time of the commit for all files.
+  * deb-new-upstream: Port patches that no longer apply with three-way
+    merges.
+  * deb-new-upstream: Refresh patches in branches that don't contain the
+    upstream source.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

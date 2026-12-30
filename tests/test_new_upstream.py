@@ -25,8 +25,8 @@ import os
 from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
-from ....tests.features import ExecutableFeature
-from .. import debcargo
+from ....tests.features import ExecutableFeature, ModuleAvailableFeature
+from .. import debcargo, new_upstream
 from ..debcargo import index_path, mangle_version, newest_version
 from ..new_upstream import main
 
@@ -257,3 +257,44 @@ class DebcargoTests(TestCaseWithTransport):
             "unsupported-debcargo-package",
             "Package uses debcargo; only releases can be merged",
         )
+
+
+class PackagingOnlyTests(TestCaseWithTransport):
+    def test_refresh_patches(self):
+        self.requireFeature(quilt_feature)
+        self.overrideEnv("DEBFULLNAME", "Joe Example")
+        self.overrideEnv("DEBEMAIL", "joe@example.com")
+        tree = self.make_branch_and_tree(".")
+        patch = "--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-old\n+new\n"
+        self.build_tree_contents(
+            [
+                ("debian/",),
+                ("debian/changelog", CHANGELOG),
+                ("debian/patches/",),
+                ("debian/patches/series", "gone.patch\nkeep.patch\n"),
+                ("debian/patches/gone.patch", patch % ("gone", "gone")),
+                ("debian/patches/keep.patch", patch % ("keep", "keep")),
+            ]
+        )
+        tree.smart_add(["."])
+        tree.commit("Add packaging")
+        sources = {"0.1.0": ["gone", "keep"], "0.2.0": ["keep"]}
+
+        def unpack_upstream(tree, subpath, package, version, directory):
+            os.mkdir(directory)
+            for name in sources[version]:
+                with open(os.path.join(directory, name), "w") as f:
+                    f.write("old\n")
+
+        self.overrideAttr(new_upstream, "unpack_upstream", unpack_upstream)
+        new_upstream.refresh_packaging_only_patches(
+            tree, "", "0.1.0", "0.2.0", committer="Joe Example <joe@example.com>"
+        )
+        self.assertFalse(tree.has_changes())
+        self.assertFileEqual("keep.patch\n", "debian/patches/series")
+        self.assertFalse(tree.basis_tree().has_filename("debian/patches/gone.patch"))
+        with open("debian/changelog") as f:
+            self.assertIn(
+                "  * Drop patch gone.patch, no longer needed.",
+                list(Changelog(f)[0].changes()),
+            )

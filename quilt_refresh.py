@@ -17,19 +17,33 @@
 
 """Quilt patch refreshing."""
 
+import logging
 import os
 import re
+import shutil
+from collections.abc import Iterator
+from functools import partial
 from typing import Optional
 
 from debmutate.changelog import ChangelogEditor
 from breezy.plugins.debian.changelog import debcommit
 from breezy.commit import PointlessCommit
+from breezy.transport import NoSuchFile
 from breezy.tree import Tree
 
 from breezy.plugins.quilt.quilt import (
     QuiltError,
     QuiltPatches,
 )
+from breezy.plugins.quilt.wrapper import (
+    quilt_delete,
+    quilt_unapplied,
+    run_quilt,
+)
+
+from .patch_merge import PatchMergeConflict, PatchMerger
+
+PATCHES_DIR = "debian/patches"
 
 
 class QuiltPatchPushFailure(Exception):
@@ -44,56 +58,197 @@ class QuiltPatchDoesNotApply(Exception):
         self.error_lines = error_lines
 
 
+def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
+    """Check whether a patch can be reverse-applied without any fuzz.
+
+    With fuzz, quilt also says so for e.g. a patch that removes something that
+    has changed since.
+    """
+    try:
+        run_quilt(
+            ["push", "--fuzz=0", name],
+            working_dir=patches.tree.basedir,
+            patches_dir=patches.patches_dir,
+            series_file=patches.series_file,
+        )
+    except QuiltError as e:
+        return e.stdout.rstrip().endswith("can be reverse-applied")
+    raise AssertionError(f"{name} applies without fuzz, but not with it")
+
+
+def drop_patch(local_tree: Tree, patches: QuiltPatches, name: str) -> list[str]:
+    """Remove a patch that isn't applied.
+
+    Returns: list of changed paths
+    """
+    patches.delete(name, remove=True)
+    paths = [patches.series_path, os.path.join(patches.patches_dir, name)]
+    if patches.series():
+        return paths
+    # quilt leaves an empty series file behind
+    local_tree.remove([patches.series_path], keep_files=True)
+    os.unlink(local_tree.abspath(patches.series_path))
+    if not os.listdir(local_tree.abspath(patches.patches_dir)):
+        if local_tree.is_versioned(patches.patches_dir):
+            local_tree.remove([patches.patches_dir], keep_files=True)
+        os.rmdir(local_tree.abspath(patches.patches_dir))
+        paths.append(patches.patches_dir)
+    return paths
+
+
+def old_patches(old_tree: Tree, subpath: str = "") -> Iterator[tuple[str, bytes]]:
+    """Return the names and contents of the patches in a packaging tree."""
+    patches_path = os.path.join(subpath, "debian/patches")
+    series = old_tree.get_file_lines(os.path.join(patches_path, "series"))
+    for line in series:
+        words = line.decode().partition("#")[0].split()
+        # TODO(jelmer): Support other options, i.e. -p0.
+        if words and words[1:] in ([], ["-p1"]):
+            yield (
+                words[0],
+                old_tree.get_file_text(os.path.join(patches_path, words[0])),
+            )
+
+
+def _read_file(tree: Tree, path: str) -> Optional[bytes]:
+    try:
+        return tree.get_file_text(path)
+    except (NoSuchFile, IsADirectoryError):
+        return None
+
+
+def _push_and_refresh(patches: QuiltPatches, name: str) -> None:
+    try:
+        patches.push(name, refresh=True)
+    except QuiltError as e:
+        if re.search(
+            r"can be reverse-applied$|does not apply \(enforce with -f\)$",
+            e.stdout.rstrip(),
+        ):
+            raise QuiltPatchDoesNotApply(name, e) from e
+        raise QuiltPatchPushFailure(name, e) from e
+
+
 def refresh_quilt_patches(
     local_tree: Tree,
+    old_tree: Tree,
     committer: Optional[str] = None,
     subpath: str = "",
 ) -> None:
-    # TODO(jelmer):
-    # Find patch base branch.
-    #   If it exists, rebase it onto the new upstream.
-    #   And then run 'gbp pqm export' or similar
-    # If not:
-    #   Refresh patches against the new upstream revision
+    """Refresh the patches in a tree that has the upstream source.
+
+    Args:
+      old_tree: tree with the previous version, used to port patches that no
+        longer apply
+    """
     patches = QuiltPatches(local_tree, os.path.join(subpath, "debian/patches"))
     patches.upgrade()
-    for name in patches.unapplied():
-        try:
-            patches.push(name, refresh=True)
-        except QuiltError as e:
-            lines = e.stdout.splitlines()
-            m = re.match("Patch debian/patches/(.*) can be reverse-applied", lines[-1])
-            if m:
-                assert m.group(1) == name
-                patches.delete(name, remove=True)
-                with ChangelogEditor(
-                    local_tree.abspath(os.path.join(subpath, "debian/changelog"))
-                ) as cl:
-                    cl.add_entry(["Drop patch %s, present upstream." % name])
-                debcommit(
-                    local_tree,
-                    committer=committer,
-                    subpath=subpath,
-                    paths=[
-                        "debian/patches/series",
-                        "debian/patches/" + name,
-                        "debian/changelog",
-                    ],
-                )
+    changelog_path = os.path.join(subpath, "debian/changelog")
+    with PatchMerger(
+        partial(_read_file, old_tree), old_patches(old_tree, subpath)
+    ) as merger:
+        for name in patches.unapplied():
+            try:
+                _push_and_refresh(patches, name)
                 continue
-            m = re.match(
-                r"Patch debian/patches/(.*) does not apply "
-                r"\(enforce with -f\)",
-                lines[-1],
-            )
-            if m:
-                assert m.group(1) == name
-                raise QuiltPatchDoesNotApply(name, e) from e
-            raise QuiltPatchPushFailure(name, e) from e
-    patches.pop_all()
+            except QuiltPatchDoesNotApply as e:
+                error = e
+            if reverse_applies_exactly(patches, name):
+                reason = "present upstream"
+            else:
+                contents = _port_patch(merger, name, local_tree.basedir, error)
+                if contents is not None:
+                    path = os.path.join(patches.patches_dir, name)
+                    local_tree.put_file_bytes_non_atomic(path, contents)
+                    _push_and_refresh(patches, name)
+                    continue
+                reason = "no longer needed"
+            paths = drop_patch(local_tree, patches, name) + [changelog_path]
+            with ChangelogEditor(local_tree.abspath(changelog_path)) as cl:
+                cl.add_entry([f"Drop patch {name}, {reason}."])
+            debcommit(local_tree, committer=committer, subpath=subpath, paths=paths)
+    if local_tree.has_filename(patches.series_path):
+        patches.pop_all()
     try:
         local_tree.commit(
             "Refresh patches.", committer=committer, allow_pointless=False
         )
     except PointlessCommit:
         pass
+
+
+def _port_patch(
+    merger: PatchMerger, name: str, source_dir: str, error: QuiltPatchDoesNotApply
+) -> Optional[bytes]:
+    try:
+        contents = merger.merge(name, source_dir)
+    except PatchMergeConflict as e:
+        logging.info("Unable to port %s: %s", name, e)
+        raise error from e
+    if contents is not None:
+        logging.info("Ported %s to the new version.", name)
+    return contents
+
+
+def refresh_patches(
+    patches_path: str,
+    source_dir: str,
+    merger: PatchMerger,
+) -> dict[str, str]:
+    """Refresh patches of a package that doesn't contain the upstream source.
+
+    Patches are only changed if they don't apply without fuzz, which
+    dpkg-source refuses.
+
+    Args:
+      patches_path: Directory with the patches; only changed if all is well
+      source_dir: Directory with the unpacked source
+      merger: used to port patches that no longer apply
+    Returns: names of the patches that were dropped, with the reason
+    Raises:
+      QuiltPatchDoesNotApply: if one of the patches doesn't apply
+    """
+    new_patches_path = os.path.join(source_dir, PATCHES_DIR)
+    shutil.copytree(patches_path, new_patches_path)
+    quilt = partial(run_quilt, working_dir=source_dir, patches_dir=PATCHES_DIR)
+    dropped = {}
+    refreshed = []
+    for name in quilt_unapplied(source_dir, PATCHES_DIR):
+        try:
+            quilt(["push", "--fuzz=0", name])
+            continue
+        except QuiltError as e:
+            if e.stdout.rstrip().endswith("can be reverse-applied"):
+                quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
+                dropped[name] = "present upstream"
+                continue
+        try:
+            quilt(["push", name])
+        except QuiltError as e:
+            contents = _port_patch(
+                merger, name, source_dir, QuiltPatchDoesNotApply(name, e)
+            )
+            if contents is None:
+                quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
+                dropped[name] = "no longer needed"
+                continue
+            with open(os.path.join(new_patches_path, name), "wb") as f:
+                f.write(contents)
+            quilt(["push", name])
+        quilt(["refresh", "-p", "ab", "--no-index"])
+        refreshed.append(name)
+
+    for name in refreshed:
+        shutil.copyfile(
+            os.path.join(new_patches_path, name), os.path.join(patches_path, name)
+        )
+    for name in dropped:
+        os.unlink(os.path.join(patches_path, name))
+    if dropped:
+        series_path = os.path.join(patches_path, "series")
+        shutil.copyfile(os.path.join(new_patches_path, "series"), series_path)
+        if os.path.getsize(series_path) == 0:
+            os.unlink(series_path)
+        if not os.listdir(patches_path):
+            os.rmdir(patches_path)
+    return dropped
