@@ -28,7 +28,7 @@ from typing import Optional
 from debmutate.changelog import ChangelogEditor
 from breezy.plugins.debian.changelog import debcommit
 from breezy.commit import PointlessCommit
-from breezy.transport import NoSuchFile
+from breezy.export import export
 from breezy.tree import Tree
 
 from breezy.plugins.quilt.quilt import (
@@ -125,13 +125,6 @@ def old_patches(old_tree: Tree, subpath: str = "") -> Iterator[tuple[str, bytes]
             )
 
 
-def _read_file(tree: Tree, path: str) -> Optional[bytes]:
-    try:
-        return tree.get_file_text(path)
-    except (NoSuchFile, IsADirectoryError):
-        return None
-
-
 def _push_and_refresh(patches: QuiltPatches, name: str) -> None:
     try:
         patches.push(name, refresh=True)
@@ -163,7 +156,7 @@ def refresh_quilt_patches(
     patches.upgrade()
     changelog_path = os.path.join(subpath, "debian/changelog")
     with PatchMerger(
-        local_tree, partial(_read_file, old_tree), old_patches(old_tree, subpath)
+        partial(export, old_tree, format="dir"), old_patches(old_tree, subpath)
     ) as merger:
         for name in patches.unapplied():
             # If it still applies then upstream may have reverted it.

@@ -31,12 +31,19 @@ import tempfile
 from collections.abc import Callable, Iterator
 from typing import Optional
 
-from merge3 import Merge3
-
-from ...merge import Merge3Merger, MergeFileHookParams, Merger
-from ...workingtree import WorkingTree
+from breezy.controldir import ControlDir, format_registry
+from breezy.merge import Merge3Merger
+from breezy.tree import Tree, find_previous_path
+from dulwich.index import blob_from_path_and_stat, cleanup_mode, commit_tree
+from dulwich.objects import Commit
 
 HEADER_END = re.compile(rb"^(diff |Index: |--- [^\n]*\n\+\+\+ )", re.M)
+
+# Directories that aren't part of the source
+EXCLUDED = frozenset([".bzr", ".git", ".pc"])
+
+# Paths with the mode and Git SHA of the contents
+Entries = dict[str, tuple[int, bytes]]
 
 
 class PatchMergeConflict(Exception):
@@ -48,176 +55,114 @@ class PatchMergeConflict(Exception):
         self.reason = reason
 
 
-def patched_paths(patch: bytes) -> list[str]:
-    """Return the paths, without the first component, that a patch changes."""
-
-    def path(line: bytes) -> Optional[str]:
-        name = line[4:].split(b"\t")[0].strip().decode()
-        return None if name == "/dev/null" else name.partition("/")[2]
-
-    paths = []
-    lines = patch.splitlines()
-    for old, new in zip(lines, lines[1:]):
-        if old.startswith(b"--- ") and new.startswith(b"+++ "):
-            name = path(new) or path(old)
-            if name and name not in paths:
-                paths.append(name)
-    return paths
-
-
-def merge_with_hooks(
-    tree: WorkingTree, path: str, base: bytes, patched: bytes, ours: bytes
-) -> bytes:
-    """Apply the changes from base to patched to ours, with Breezy's file mergers.
-
-    Raises:
-      PatchMergeConflict: if there is no merger for the file, or it has conflicts
-    """
-    # The mergers only use this for the configuration of the branch.
-    merger = Merge3Merger(
-        tree, tree, tree, tree, this_branch=tree.branch, do_merge=False
-    )
-    params = MergeFileHookParams(
-        merger, (path, path, path), None, "file", "file", "conflict"
-    )
-    params.base_lines = base.splitlines(True)
-    params.this_lines = ours.splitlines(True)
-    params.other_lines = patched.splitlines(True)
-    for factory in Merger.hooks["merge_file_content"]:
-        hook = factory(merger)
-        if hook is None:
-            continue
-        status, lines = hook.merge_contents(params)
-        if status == "success":
-            return b"".join(lines)
-        if status != "not_applicable":
-            break
-    raise PatchMergeConflict(path, "conflicting changes")
-
-
-def merge_file(
-    tree: WorkingTree, path: str, base: bytes, patched: bytes, ours: bytes
-) -> bytes:
-    """Apply the changes from base to patched to ours.
-
-    Raises:
-      PatchMergeConflict: if they conflict with the changes from base to ours
-    """
-    merge = Merge3(*[x.splitlines(True) for x in (base, ours, patched)])
-    if not any(region[0] == "conflict" for region in merge.merge_regions()):
-        return b"".join(merge.merge_lines())
-    return merge_with_hooks(tree, path, base, patched, ours)
-
-
-def read_file(directory: str, path: str) -> Optional[bytes]:
-    try:
-        with open(os.path.join(directory, path), "rb") as f:
-            return f.read()
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-
-
-def lazy_reader(
-    directory: str, unpack: Callable[[str], None]
-) -> Callable[[str], Optional[bytes]]:
-    """Return a function reading files from a source that is unpacked if needed."""
-
-    def read(path: str) -> Optional[bytes]:
-        if not os.path.exists(directory):
-            unpack(directory)
-        return read_file(directory, path)
-
-    return read
-
-
-def _write(directory: str, path: str, contents: bytes) -> None:
-    full_path = os.path.join(directory, path)
-    os.makedirs(os.path.dirname(full_path), exist_ok=True)
-    with open(full_path, "wb") as f:
-        f.write(contents)
-
-
-def _moved_to(path: str, source_dir: str, read_old) -> Optional[str]:
+def _moved_to(path: str, base: Entries, new: Entries) -> Optional[str]:
     """Find a new file that a file that is gone may have been moved to."""
-    if path in ("setup.py", "setup.cfg") and os.path.exists(
-        os.path.join(source_dir, "pyproject.toml")
-    ):
+    if path in ("setup.py", "setup.cfg") and "pyproject.toml" in new:
         return "pyproject.toml"
 
-    def stem(name):
-        return os.path.basename(name).split(".")[0]
+    def stem(path):
+        return os.path.basename(path).split(".")[0]
 
-    for dirpath, dirnames, filenames in os.walk(source_dir):
-        dirnames[:] = [
-            d for d in dirnames if d not in (".git", ".bzr", ".pc", "debian")
-        ]
-        for name in filenames:
-            candidate = os.path.relpath(os.path.join(dirpath, name), source_dir)
-            if stem(name) == stem(path) and read_old(candidate) is None:
-                return candidate
+    for candidate in sorted(new):
+        if candidate in base or candidate.startswith("debian/"):
+            continue
+        if stem(candidate) == stem(path):
+            return candidate
     return None
+
+
+class _SourceStore:
+    """A scratch Git repository, for merging directories with Breezy."""
+
+    def __init__(self, path: str):
+        controldir = ControlDir.create(
+            path, format=format_registry.make_controldir("git-bare")
+        )
+        self._repository = controldir.create_repository()
+        self.branch = controldir.create_branch()
+        self._store = self._repository._git.object_store
+
+    def add_directory(self, directory: str) -> Entries:
+        entries = {}
+        blobs = []
+        for dirpath, dirnames, filenames in os.walk(directory):
+            if dirpath == directory:
+                dirnames[:] = [d for d in dirnames if d not in EXCLUDED]
+            links = [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]
+            for name in filenames + links:
+                full_path = os.path.join(dirpath, name)
+                st = os.lstat(full_path)
+                blob = blob_from_path_and_stat(os.fsencode(full_path), st)
+                entries[os.path.relpath(full_path, directory)] = (
+                    cleanup_mode(st.st_mode),
+                    blob.id,
+                )
+                if blob.id not in self._store:
+                    blobs.append((blob, None))
+        self._store.add_objects(blobs)
+        return entries
+
+    def tree(self, entries: Entries) -> Tree:
+        commit = Commit()
+        commit.tree = commit_tree(
+            self._store,
+            [(os.fsencode(path), sha, mode) for path, (mode, sha) in entries.items()],
+        )
+        commit.author = commit.committer = b"breezy-debian <>"
+        commit.author_time = commit.commit_time = 0
+        commit.author_timezone = commit.commit_timezone = 0
+        commit.message = b""
+        self._store.add_object(commit)
+        return self._repository.revision_tree(
+            self._repository.lookup_foreign_revision_id(commit.id)
+        )
 
 
 class PatchMerger:
     """Ports patches from the old version of the source to the new one.
+
+    Each patch is applied to the old source. Breezy then merges that change into
+    the new source, which follows renames and uses the installed file mergers.
 
     This is a context manager.
     """
 
     def __init__(
         self,
-        tree: WorkingTree,
-        read_old: Callable[[str], Optional[bytes]],
+        unpack_old: Callable[[str], None],
         patches: Iterator[tuple[str, bytes]],
     ):
         """Create a merger.
 
         Args:
-          tree: the packaging, which can have configuration for merging files
-          read_old: returns the contents of a file in the old source, without
-            patches applied; None if there is no such file
+          unpack_old: creates a directory with the old source, without patches
+            applied; only called if there is something to port
           patches: names and contents of the patches for the old source, in order
         """
-        self._tree = tree
-        self._read_old = read_old
+        self._unpack_old = unpack_old
         self._patches = iter(patches)
 
     def __enter__(self):
         self._tempdir = tempfile.TemporaryDirectory()
-        self._base = os.path.join(self._tempdir.name, "base")
-        os.mkdir(self._base)
-        self._loaded: set[str] = set()
+        self._old = os.path.join(self._tempdir.name, "old")
+        self._sources: Optional[_SourceStore] = None
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self._tempdir.cleanup()
         return False
 
-    def _apply(self, name: str, patch: bytes) -> dict[str, tuple]:
-        """Apply a patch to the old source.
-
-        Returns: contents before and after, by path
-        """
-        paths = patched_paths(patch)
-        for path in paths:
-            if os.path.isabs(path) or ".." in path.split("/"):
-                raise PatchMergeConflict(path, "outside of the source")
-            if path not in self._loaded:
-                self._loaded.add(path)
-                contents = self._read_old(path)
-                if contents is not None:
-                    _write(self._base, path, contents)
-        before = {path: read_file(self._base, path) for path in paths}
+    def _apply(self, name: str, patch: bytes) -> None:
+        """Apply a patch to the old source."""
         proc = subprocess.run(
             ["patch", "-p1", "-f", "-s", "-E", "-r-", "--no-backup-if-mismatch"],
-            cwd=self._base,
+            cwd=self._old,
             input=patch,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
         if proc.returncode != 0:
             raise PatchMergeConflict(name, "does not apply to the old version either")
-        return {path: (before[path], read_file(self._base, path)) for path in paths}
 
     def merge(self, name: str, source_dir: str) -> Optional[bytes]:
         """Port a patch.
@@ -229,41 +174,95 @@ class PatchMerger:
         Raises:
           PatchMergeConflict: if a person has to look at it
         """
+        if self._sources is None:
+            self._unpack_old(self._old)
+            store_path = os.path.join(self._tempdir.name, "store")
+            os.mkdir(store_path)
+            self._sources = _SourceStore(store_path)
         for old_name, patch in self._patches:
-            changes = self._apply(old_name, patch)
             if old_name == name:
                 break
+            self._apply(old_name, patch)
         else:
             raise PatchMergeConflict(name, "not in the old version")
-        if not changes:
-            raise PatchMergeConflict(name, "no changes to the contents of files")
-
-        diffs = []
-        for path, (base, patched) in changes.items():
-            ours = read_file(source_dir, path)
-            if ours is None and base is not None:
-                moved = _moved_to(path, source_dir, self._read_old)
-                if moved is not None and patched is not None:
-                    raise PatchMergeConflict(path, f"may have been moved to {moved}")
-                continue
-            if patched is None:
-                merged = None
-            elif base is None:
-                if ours not in (None, patched):
-                    raise PatchMergeConflict(path, "now exists upstream")
-                merged = patched
-            else:
-                assert ours is not None
-                merged = merge_file(self._tree, path, base, patched, ours)
-            if merged != ours:
-                diffs.append(self._diff(path, ours, merged))
-        if not diffs:
+        base = self._sources.add_directory(self._old)
+        self._apply(name, patch)
+        patched = self._sources.add_directory(self._old)
+        if base == patched:
+            raise PatchMergeConflict(name, "does not change any files")
+        diff = self._merge(base, patched, self._sources.add_directory(source_dir))
+        if not diff:
             return None
         m = HEADER_END.search(patch)
         assert m is not None
-        return patch[: m.start()] + b"".join(diffs)
+        return patch[: m.start()] + diff
 
-    def _diff(self, path: str, old: Optional[bytes], new: Optional[bytes]) -> bytes:
+    def _merge(self, base: Entries, patched: Entries, new: Entries) -> bytes:
+        """Merge the changes from base to patched into new.
+
+        Returns: the changes this makes to new, as a diff
+        """
+        assert self._sources is not None
+        new_tree = self._sources.tree(new)
+        base_tree = self._sources.tree(base)
+        for path in [p for p in base if base[p] != patched.get(p)]:
+            if path in new:
+                if path not in patched:
+                    # Delete it, even if upstream has changed it.
+                    base[path] = new[path]
+            elif find_previous_path(base_tree, new_tree, path) is None:
+                moved = _moved_to(path, base, new)
+                if moved is not None and path in patched:
+                    raise PatchMergeConflict(path, f"may have been moved to {moved}")
+                # There is nothing left to patch.
+                del base[path]
+                patched.pop(path, None)
+        base_tree = self._sources.tree(base)
+        patched_tree = self._sources.tree(patched)
+        with base_tree.lock_read(), patched_tree.lock_read(), new_tree.lock_read():
+            merger = Merge3Merger(
+                new_tree,
+                new_tree,
+                base_tree,
+                patched_tree,
+                this_branch=self._sources.branch,
+                do_merge=False,
+            )
+            transform = merger.make_preview_transform()
+            try:
+                if merger.cooked_conflicts:
+                    raise PatchMergeConflict(
+                        merger.cooked_conflicts[0].path, "conflicting changes"
+                    )
+                return self._diff(new_tree, transform.get_preview_tree())
+            finally:
+                transform.finalize()
+
+    def _diff(self, old: Tree, new: Tree) -> bytes:
+        """Return the differences between two trees, in a format quilt supports."""
+        ret = []
+        for change in new.iter_changes(old):
+            old_path, new_path = change.path
+            if "symlink" in change.kind:
+                raise PatchMergeConflict(new_path or old_path, "is a symbolic link")
+            if None not in change.path and change.executable[0] != change.executable[1]:
+                raise PatchMergeConflict(new_path, "changes the mode of the file")
+            contents = [
+                tree.get_file_text(path) if kind == "file" else None
+                for tree, path, kind in zip((old, new), change.path, change.kind)
+            ]
+            if old_path == new_path or None in change.path:
+                ret.append(self._diff_file(new_path or old_path, *contents))
+            else:
+                ret.append(self._diff_file(old_path, contents[0], None))
+                ret.append(self._diff_file(new_path, None, contents[1]))
+        return b"".join(ret)
+
+    def _diff_file(
+        self, path: str, old: Optional[bytes], new: Optional[bytes]
+    ) -> bytes:
+        if old == new:
+            return b""
         args = []
         for prefix, contents in [("a", old), ("b", new)]:
             filename = os.path.join(self._tempdir.name, "diff-" + prefix)
