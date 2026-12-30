@@ -95,6 +95,23 @@ class PatchMergerTests(TestCaseInTempDir):
             ),
         )
 
+    def test_some_lines_missing(self):
+        patch = b"--- a/file\n+++ b/file\n@@ -4,3 +4,4 @@\n 4\n-5\n+five\n+fix\n 6\n"
+        for contents in [
+            # Only one of the added lines
+            "3\n4\nfive\nother\n6\n7\n",
+            # The other one is somewhere else
+            "fix\n3\n4\nfive\nother\n6\n7\n",
+            # The line that the patch removes is still there
+            "3\n4\n5\nfive\nfix\n6\n7\n",
+        ]:
+            e = self.assertRaises(
+                PatchMergeConflict, self.merge, patch, {"file": contents}
+            )
+            self.assertEqual("file: conflicting changes", str(e))
+            shutil.rmtree("old")
+            shutil.rmtree("new")
+
     def test_removed_line_was_replaced(self):
         patch = b"--- a/file\n+++ b/file\n@@ -4,3 +4,2 @@\n 4\n-5\n 6\n"
         e = self.assertRaises(
