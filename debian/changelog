@@ -34,8 +34,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * Merge TOML files such as debian/debcargo.toml by structure if they
     conflict.
   * Merge files in debian/patches by merging the source that they apply to.
-  * deb-new-upstream: Drop patches that come from an upstream commit that is in
-    the new version, if they no longer apply.
+  * deb-new-upstream: Drop patches that come from an upstream commit or pull
+    request that is in the new version, if they no longer apply.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

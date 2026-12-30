@@ -22,7 +22,12 @@ from breezy.git.mapping import default_mapping
 
 from ....tests import TestCase, TestCaseWithTransport
 from ....tests.features import ExecutableFeature
-from ..applied_upstream import AppliedUpstream, origin_commits
+from ..applied_upstream import (
+    AppliedUpstream,
+    merged_pull_request,
+    origin_commits,
+    pull_requests,
+)
 from ..quilt_refresh import QuiltPatchDoesNotApply, refresh_quilt_patches
 
 quilt_feature = ExecutableFeature("quilt")
@@ -71,20 +76,65 @@ class OriginCommitsTests(TestCase):
         self.assertEqual([], origin_commits(DIFF + f"+\nOrigin: commit:{SHA}".encode()))
 
 
+class PullRequestTests(TestCase):
+    def assertPullRequests(self, expected, header, url="https://github.com/a/b"):
+        patch = header.encode() + b"\n" + DIFF
+        self.assertEqual(expected, pull_requests(patch, url))
+
+    def test_forwarded(self):
+        header = "Forwarded: https://github.com/a/b/pull/98\n"
+        self.assertPullRequests([98], header)
+        self.assertPullRequests([98], header, "git://github.com/A/b.git/")
+
+    def test_origin(self):
+        self.assertPullRequests(
+            [98, 99],
+            "Origin: upstream, https://github.com/a/b/pull/98.diff\n"
+            "Applied-Upstream: https://github.com/a/b/pull/99/commits\n",
+        )
+
+    def test_gitlab(self):
+        self.assertPullRequests(
+            [5],
+            "Forwarded: https://gitlab.com/a/c/b/-/merge_requests/5\n",
+            "https://gitlab.com/a/c/b.git",
+        )
+
+    def test_other_repository(self):
+        self.assertPullRequests([], "Forwarded: https://github.com/c/b/pull/98\n")
+        self.assertPullRequests([], "Forwarded: https://example.com/a/b/pull/98\n")
+
+    def test_other_field(self):
+        self.assertPullRequests([], "Bug: https://github.com/a/b/pull/98\n")
+
+    def test_merged(self):
+        for message, expected in [
+            ("Merge pull request #400 from a/fix\n\nFix it", 400),
+            ("Merge pull request 'Fix it' (#4) from a/fix into main", 4),
+            ("Fix it (#351)", 351),
+            ("Fix it (#351)\n\n* Address review", 351),
+            ("Fix #3 (#351)", 351),
+            ("Merge branch 'fix' into 'main'\n\nSee merge request a/b!12\n", 12),
+            ("Update changelog for #400 and #401", None),
+            ("Fix it\n\nLike before (#351)", None),
+        ]:
+            self.assertEqual(expected, merged_pull_request(message), message)
+
+
 class AppliedUpstreamTests(TestCaseWithTransport):
     def setUp(self):
         super().setUp()
         self.upstream = self.make_branch_and_tree("upstream", format="git")
         self.old = self.commit("old\n", "1.0")
-        self.fix = self.commit("new\n")
+        self.fix = self.commit("new\n", message="Fix it (#7)")
         self.new = self.commit("newer\n", "1.1")
-        self.later = self.commit("newest\n")
+        self.later = self.commit("newest\n", message="Fix it better (#8)")
         self.packaging = self.make_branch_and_tree("packaging", format="git")
 
-    def commit(self, contents, version=None):
+    def commit(self, contents, version=None, message="Change"):
         self.build_tree_contents([("upstream/a", contents)])
         self.upstream.add(["a"])
-        revid = self.upstream.commit(contents)
+        revid = self.upstream.commit(message)
         if version is not None:
             self.upstream.branch.tags.set_tag(f"v{version}", revid)
         return default_mapping.revision_id_bzr_to_foreign(revid)[0].decode()
@@ -111,6 +161,17 @@ class AppliedUpstreamTests(TestCaseWithTransport):
     def test_unknown_commit(self):
         self.assertFalse(self.checker()(self.patch(SHA)))
         self.assertFalse(self.checker()(self.patch(SHA[:8])))
+
+    def test_pull_request(self):
+        url = self.upstream.branch.user_url.partition(",")[0].rstrip("/")
+
+        def forwarded(number):
+            return f"Forwarded: {url}/pull/{number}\n".encode()
+
+        self.assertTrue(self.checker()(forwarded(7) + DIFF))
+        self.assertFalse(self.checker()(forwarded(8) + DIFF))
+        # The commit of the branch can be different from what was merged.
+        self.assertTrue(self.checker()(forwarded(7) + self.patch(SHA)))
 
     def test_no_commit(self):
         self.assertFalse(self.checker()(DIFF))

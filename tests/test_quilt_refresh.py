@@ -238,3 +238,24 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
         self.assertEqual(["port.patch", "series"], sorted(os.listdir("debian/patches")))
         self.assertFileEqual("port.patch\n", "debian/patches/series")
         self.assertFileEqual(PORTED_PATCH, "debian/patches/port.patch")
+
+    def test_refresh_patches_applied_upstream(self):
+        tree = self.make_tree({"applied.patch": PATCH, "applies.patch": OTHER_PATCH})
+        self.build_tree_contents(
+            [
+                ("old/",),
+                ("old/a", "old\n"),
+                ("old/b", "b\n"),
+                ("new/",),
+                ("new/a", "newer\n"),
+                ("new/b", "b\n"),
+            ]
+        )
+        with PatchMerger(
+            tree, lambda path: read_file("old", path), old_patches(tree)
+        ) as m:
+            dropped = refresh_patches(
+                "debian/patches", os.path.abspath("new"), m, lambda patch: True
+            )
+        self.assertEqual({"applied.patch": "applied upstream"}, dropped)
+        self.assertFileEqual("applies.patch\n", "debian/patches/series")

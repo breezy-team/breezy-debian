@@ -222,6 +222,7 @@ def refresh_patches(
     patches_path: str,
     source_dir: str,
     merger: PatchMerger,
+    applied_upstream: Optional[Callable[[bytes], bool]] = None,
 ) -> dict[str, str]:
     """Refresh patches of a package that doesn't contain the upstream source.
 
@@ -232,6 +233,8 @@ def refresh_patches(
       patches_path: Directory with the patches; only changed if all is well
       source_dir: Directory with the unpacked source
       merger: used to port patches that no longer apply
+      applied_upstream: checks whether upstream has applied a patch, so that it
+        can be dropped if it no longer applies
     Returns: names of the patches that were dropped, with the reason
     Raises:
       QuiltPatchDoesNotApply: if one of the patches doesn't apply
@@ -249,6 +252,13 @@ def refresh_patches(
             if e.stdout.rstrip().endswith("can be reverse-applied"):
                 quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
                 dropped[name] = "present upstream"
+                continue
+        if applied_upstream is not None:
+            with open(os.path.join(new_patches_path, name), "rb") as f:
+                patch = f.read()
+            if applied_upstream(patch):
+                quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
+                dropped[name] = "applied upstream"
                 continue
         try:
             quilt(["push", name])

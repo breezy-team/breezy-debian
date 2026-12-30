@@ -835,6 +835,7 @@ def refresh_packaging_only_patches(
     old_upstream_version: str,
     new_upstream_version: str,
     committer: Optional[str] = None,
+    applied_upstream: Optional[Callable[[bytes], bool]] = None,
 ) -> None:
     """Refresh the patches in a tree that doesn't have the upstream source."""
     from .patch_merge import PatchMerger, lazy_reader
@@ -851,7 +852,9 @@ def refresh_packaging_only_patches(
         source_dir = os.path.join(td, "new")
         unpack(new_upstream_version, source_dir)
         with PatchMerger(tree, read_old, old_patches(tree, subpath)) as merger:
-            dropped = refresh_patches(tree.abspath(patches_path), source_dir, merger)
+            dropped = refresh_patches(
+                tree.abspath(patches_path), source_dir, merger, applied_upstream
+            )
     if dropped:
         with ChangelogEditor(
             tree.abspath(os.path.join(debian_path, "changelog"))
@@ -1832,6 +1835,7 @@ def main(argv=None):
                             str(result.old_upstream_version),
                             str(result.new_upstream_version),
                             committer=committer,
+                            applied_upstream=applied_upstream,
                         )
                 except QuiltPatchDoesNotApply as e:
                     error_description = (
