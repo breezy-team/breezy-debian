@@ -31,6 +31,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
   * Fix downloading of upstream sources with signed git tags using uscan.
   * deb-new-upstream: Use the installed file mergers for Breezy when porting
     patches.
+  * Merge TOML files such as debian/debcargo.toml by structure if they
+    conflict.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
