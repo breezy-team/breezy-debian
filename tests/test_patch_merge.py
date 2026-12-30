@@ -18,29 +18,18 @@
 #    Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #
 import os
+import shutil
+from functools import partial
 
-from ....tests import TestCase, TestCaseInTempDir
+from ....merge import Merger, PerFileMerger
+from ....tests import TestCaseInTempDir
 from ....tests.features import ExecutableFeature
 from ..patch_merge import (
     PatchMergeConflict,
     PatchMerger,
-    patched_paths,
-    read_file,
 )
 
 patch_feature = ExecutableFeature("patch")
-
-
-class PatchedPathsTests(TestCase):
-    def test_paths(self):
-        self.assertEqual(
-            ["changed", "dir/new", "old"],
-            patched_paths(
-                b"--- a/changed\t2026-01-01\n+++ b/changed\t2026-01-02\n"
-                b"--- /dev/null\n+++ b/dir/new\n"
-                b"--- a/old\n+++ /dev/null\n"
-            ),
-        )
 
 
 class PatchMergerTests(TestCaseInTempDir):
@@ -55,10 +44,13 @@ class PatchMergerTests(TestCaseInTempDir):
                 ("old/file", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"),
                 ("new/",),
             ]
-            + [("new/" + path, contents) for path, contents in files.items()]
+            + [
+                ("new/" + path, contents) if contents is not None else ("new/" + path,)
+                for path, contents in files.items()
+            ]
         )
         with PatchMerger(
-            lambda path: read_file("old", path),
+            partial(shutil.copytree, "old"),
             iter(patches or [("a.patch", self.header + patch)]),
         ) as merger:
             return merger.merge(name, os.path.abspath("new"))
@@ -86,6 +78,54 @@ class PatchMergerTests(TestCaseInTempDir):
 
     def test_gone(self):
         self.assertIs(None, self.merge(self.PATCH, {"other": "contents\n"}))
+
+    def test_renamed(self):
+        self.assertEqual(
+            self.header
+            + b"--- a/dir/file.txt\n+++ b/dir/file.txt\n"
+            + b"@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n",
+            self.merge(
+                self.PATCH,
+                {"dir/": None, "dir/file.txt": "1\n2\n3\n4\n5\n6\n7\n8\nnine\n"},
+            ),
+        )
+
+    def test_debian_directory(self):
+        patch = b"--- a/debian/x\n+++ b/debian/x\n@@ -1 +1 @@\n-1\n+one\n"
+        self.build_tree_contents([("old/",), ("old/debian/",), ("old/debian/x", "1\n")])
+        self.assertEqual(
+            self.header + patch,
+            self.merge(patch, {"debian/": None, "debian/x": "1\n"}),
+        )
+
+    def test_file_merger(self):
+        class OtherMerger(PerFileMerger):
+            def merge_contents(self, params):
+                return "success", params.other_lines
+
+        Merger.hooks.install_named_hook("merge_file_content", OtherMerger, "other")
+        self.assertEqual(
+            self.header
+            + b"--- a/file\n+++ b/file\n@@ -2,7 +2,7 @@\n"
+            + b" 2\n 3\n 4\n-cinq\n+five\n 6\n 7\n 8\n",
+            self.merge(self.PATCH, {"file": "1\n2\n3\n4\ncinq\n6\n7\n8\n9\n"}),
+        )
+
+    ADD_PATCH = b"--- /dev/null\n+++ b/new\n@@ -0,0 +1 @@\n+new\n"
+
+    def test_add_file(self):
+        self.assertEqual(
+            self.header + self.ADD_PATCH, self.merge(self.ADD_PATCH, {"file": "1\n"})
+        )
+
+    def test_add_present_file(self):
+        self.assertIs(None, self.merge(self.ADD_PATCH, {"file": "1\n", "new": "new\n"}))
+
+    def test_add_different_file(self):
+        e = self.assertRaises(
+            PatchMergeConflict, self.merge, self.ADD_PATCH, {"new": "other\n"}
+        )
+        self.assertEqual("new: conflicting changes", str(e))
 
     def test_moved(self):
         e = self.assertRaises(

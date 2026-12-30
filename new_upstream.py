@@ -824,7 +824,7 @@ def refresh_packaging_only_patches(
     applied_upstream: Optional[Callable[[bytes], bool]] = None,
 ) -> None:
     """Refresh the patches in a tree that doesn't have the upstream source."""
-    from .patch_merge import PatchMerger, lazy_reader
+    from .patch_merge import PatchMerger
     from .quilt_refresh import old_patches, refresh_patches
 
     (changelog, _) = find_changelog(tree, subpath, merge=False, max_blocks=1)
@@ -832,12 +832,11 @@ def refresh_packaging_only_patches(
     patches_path = os.path.join(debian_path, "patches")
     with tempfile.TemporaryDirectory() as td:
         unpack = partial(unpack_upstream, tree, subpath, changelog.package)
-        read_old = lazy_reader(
-            os.path.join(td, "old"), partial(unpack, old_upstream_version)
-        )
         source_dir = os.path.join(td, "new")
         unpack(new_upstream_version, source_dir)
-        with PatchMerger(read_old, old_patches(tree, subpath)) as merger:
+        with PatchMerger(
+            partial(unpack, old_upstream_version), old_patches(tree, subpath)
+        ) as merger:
             dropped = refresh_patches(
                 tree.abspath(patches_path), source_dir, merger, applied_upstream
             )
