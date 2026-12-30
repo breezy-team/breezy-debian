@@ -123,6 +123,7 @@ from .upstream import (
     UpstreamProvider,
 )
 from .upstream.uscan import (
+    UScanOrBranchSource,
     UScanSource,
     UScanError,
     NoWatchFile,
@@ -545,6 +546,15 @@ def find_new_upstream(  # noqa: C901
                 if require_uscan:
                     raise
                 primary_upstream_source = upstream_branch_source
+            else:
+                if (
+                    new_upstream_version is not None
+                    and upstream_branch_source is not None
+                    and not require_uscan
+                ):
+                    primary_upstream_source = UScanOrBranchSource(
+                        primary_upstream_source, upstream_branch_source
+                    )
 
     if new_upstream_version is None and primary_upstream_source is not None:
         unmangled_new_upstream_version, new_upstream_version = (

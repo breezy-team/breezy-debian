@@ -29,11 +29,14 @@ import threading
 
 from ....transport import NoSuchFile
 from ....tests import (
+    TestCase,
     TestCaseInTempDir,
     TestCaseWithTransport,
 )
 from ....tests.features import ExecutableFeature
+from ..upstream import PackageVersionNotPresent, UpstreamSource
 from ..upstream.uscan import (
+    UScanOrBranchSource,
     UScanSource,
     UScanError,
     WatchLineWithoutMatchingHrefs,
@@ -332,3 +335,67 @@ blahf =>
 </dehs>
 """
         self.assertRaises(UScanError, _xml_report_extract_upstream_version, text)
+
+
+class StubSource(UpstreamSource):
+    """Upstream source that has one version, or fails."""
+
+    def __init__(self, version=None, error=None, signing_key=False):
+        self.version = version
+        self.error = error
+        self.signing_key = signing_key
+
+    def has_signing_key(self):
+        return self.signing_key
+
+    def fetch_tarballs(self, package, version, target_dir, components=None):
+        if self.error is not None:
+            raise self.error
+        if version != self.version:
+            raise PackageVersionNotPresent(package, version, self)
+        return [f"{target_dir}/{package}_{version}.orig.tar.gz"]
+
+
+class UScanOrBranchSourceTests(TestCase):
+    def fetch(self, uscan, branch):
+        source = UScanOrBranchSource(uscan, branch)
+        return source.fetch_tarballs("foo", "2.0", "dir")
+
+    def test_uscan(self):
+        branch = StubSource(error=AssertionError("branch used"))
+        self.assertEqual(
+            ["dir/foo_2.0.orig.tar.gz"], self.fetch(StubSource("2.0"), branch)
+        )
+
+    def test_uscan_fails(self):
+        for uscan in [StubSource("1.0"), StubSource(error=UScanError("404"))]:
+            self.assertEqual(
+                ["dir/foo_2.0.orig.tar.gz"], self.fetch(uscan, StubSource("2.0"))
+            )
+
+    def test_not_on_branch(self):
+        uscan = StubSource(error=UScanError("404"))
+        self.assertRaises(UScanError, self.fetch, uscan, StubSource("1.0"))
+
+    def test_signing_key(self):
+        uscan = StubSource(error=UScanError("bad signature"), signing_key=True)
+        self.assertRaises(UScanError, self.fetch, uscan, StubSource("2.0"))
+
+
+class SigningKeyTests(TestCaseWithTransport):
+    def has_signing_key(self, files, top_level=False):
+        tree = self.make_branch_and_tree("tree")
+        self.build_tree([f"tree/{name}" for name in files])
+        tree.smart_add(["tree"])
+        return UScanSource(tree, "", top_level).has_signing_key()
+
+    def test_none(self):
+        self.assertFalse(self.has_signing_key(["debian/", "debian/watch"]))
+
+    def test_key(self):
+        files = ["debian/", "debian/upstream/", "debian/upstream/signing-key.asc"]
+        self.assertTrue(self.has_signing_key(files))
+
+    def test_top_level(self):
+        files = ["upstream/", "upstream/signing-key.asc"]
+        self.assertTrue(self.has_signing_key(files, top_level=True))

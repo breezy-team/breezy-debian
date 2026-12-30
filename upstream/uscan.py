@@ -94,6 +94,14 @@ def _sort_prereleases_first(path):
                 entry.set_option("uversionmangle", f"{existing};{rule}")
 
 
+# Where uscan looks for keys, relative to the debian directory.
+SIGNING_KEYS = [
+    "upstream/signing-key.asc",
+    "upstream/signing-key.pgp",
+    "upstream-signing-key.pgp",
+]
+
+
 class UScanSource(UpstreamSource):
     """Upstream source that uses uscan."""
 
@@ -219,6 +227,16 @@ class UScanSource(UpstreamSource):
 
     def get_recent_versions(self, package, since_version=None):
         raise NotImplementedError(self.get_recent_versions)
+
+    def has_signing_key(self):
+        """Check whether the package comes with keys to verify releases with."""
+        directory = self.subpath or ""
+        if not self.top_level:
+            directory = osutils.pathjoin(directory, "debian")
+        return any(
+            self.tree.has_filename(osutils.pathjoin(directory, name))
+            for name in SIGNING_KEYS
+        )
 
     def fetch_tarballs(self, package, version, target_dir, components=None):
         note("Using uscan to look for the upstream tarball.")
@@ -398,3 +416,31 @@ def _xml_report_extract_errors(text):
         raise UScanError(line)
 
     return ignored
+
+
+class UScanOrBranchSource(UpstreamSource):
+    """Upstream source that uses a branch when the watch file doesn't work."""
+
+    def __init__(self, uscan_source, branch_source):
+        self._uscan_source = uscan_source
+        self._branch_source = branch_source
+
+    def __repr__(self):
+        return f"{type(self).__name__}({self._uscan_source!r}, {self._branch_source!r})"
+
+    def fetch_tarballs(self, package, version, target_dir, components=None):
+        try:
+            return self._uscan_source.fetch_tarballs(
+                package, version, target_dir, components
+            )
+        except (PackageVersionNotPresent, UScanError) as e:
+            # The release could have an invalid signature.
+            if self._uscan_source.has_signing_key():
+                raise
+            warning("Using the upstream branch, since uscan failed: %s", e)
+            try:
+                return self._branch_source.fetch_tarballs(
+                    package, version, target_dir, components
+                )
+            except PackageVersionNotPresent:
+                raise e
