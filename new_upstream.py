@@ -1704,6 +1704,7 @@ def main(argv=None):
                     QuiltError,
                     QuiltPatchPushFailure,
                     QuiltPatchDoesNotApply,
+                    QuiltPatchPortFailure,
                     refresh_quilt_patches,
                 )
 
@@ -1737,6 +1738,9 @@ def main(argv=None):
                             committer=committer,
                             applied_upstream=applied_upstream,
                         )
+                except QuiltPatchPortFailure as e:
+                    report_fatal("quilt-patch-port-failed", str(e))
+                    return 1
                 except QuiltPatchDoesNotApply as e:
                     error_description = (
                         "Quilt patch %s no longer applies" % e.patch_name

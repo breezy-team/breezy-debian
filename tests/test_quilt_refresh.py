@@ -26,7 +26,7 @@ from ....tests import TestCaseWithTransport
 from ....tests.features import ExecutableFeature
 from ..patch_merge import PatchMerger
 from ..quilt_refresh import (
-    QuiltPatchDoesNotApply,
+    QuiltPatchPortFailure,
     old_patches,
     refresh_patches,
     refresh_quilt_patches,
@@ -161,13 +161,16 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
         revid = tree.commit("Add deps.", committer="Joe Example <joe@example.com>")
         with tree.lock_write():
             e = self.assertRaises(
-                QuiltPatchDoesNotApply,
+                QuiltPatchPortFailure,
                 refresh_quilt_patches,
                 tree,
                 tree.basis_tree(),
                 committer="Joe Example <joe@example.com>",
             )
-        self.assertEqual("fix.patch", e.patch_name)
+        self.assertEqual(
+            "Unable to port patch fix.patch: does not apply to the old version either",
+            str(e),
+        )
         self.assertEqual(revid, tree.last_revision())
         self.assertFileEqual(REMOVE_DEPENDENCY_PATCH, "debian/patches/fix.patch")
 
