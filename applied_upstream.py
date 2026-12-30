@@ -23,7 +23,10 @@
 import logging
 import re
 from functools import cached_property
+from typing import Optional
+from urllib.parse import urlsplit
 
+from ... import urlutils
 from ...branch import Branch
 from ...errors import InvalidRevisionId
 from ...foreign import foreign_vcs_registry
@@ -32,21 +35,59 @@ from .upstream import PackageVersionNotPresent
 from .upstream.branch import UpstreamBranchSource
 
 DIFF_START = re.compile(rb"^(diff |Index: |--- )", re.M)
-# Other fields can mention a commit for other reasons, e.g. that it is reverted.
-ORIGIN_FIELD = re.compile(
-    rb"^(?:Origin|Applied-Upstream):(.*(?:\n[ \t]+\S.*)*)", re.M | re.I
+FIELD = re.compile(
+    rb"^(Origin|Applied-Upstream|Forwarded):(.*(?:\n[ \t]+\S.*)*)", re.M | re.I
 )
 COMMIT = re.compile(rb"(?:\bcommits?[:/ ]+|[?;&](?:id|h)=)([0-9a-f]{7,40})\b")
+PULL_REQUEST = re.compile(
+    rb"(\w+://[^\s,]+?)/(?:-/)?(?:pull|pulls|merge_requests)/([0-9]+)\b"
+)
+# What GitHub, Forgejo and GitLab put in the messages of commits.
+MERGED_PULL_REQUEST = re.compile(
+    r"\AMerge pull request #(\d+) from "
+    r"|\AMerge pull request '.*' \(#(\d+)\)"
+    r"|\A.*\(#(\d+)\)$"
+    r"|^See merge request \S*!(\d+)$",
+    re.M,
+)
+
+
+def _fields(patch: bytes, *names: bytes) -> list[bytes]:
+    """Return the values of fields in the DEP-3 header of a patch."""
+    header = DIFF_START.split(patch, maxsplit=1)[0]
+    return [value for name, value in FIELD.findall(header) if name.lower() in names]
 
 
 def origin_commits(patch: bytes) -> list[str]:
-    """Return the commits that a patch comes from, according to its DEP-3 header."""
-    header = DIFF_START.split(patch, maxsplit=1)[0]
+    """Return the commits that a patch comes from."""
+    # Other fields can mention a commit for other reasons, e.g. that it is reverted.
     return [
         commit.decode()
-        for field in ORIGIN_FIELD.findall(header)
+        for field in _fields(patch, b"origin", b"applied-upstream")
         for commit in COMMIT.findall(field)
     ]
+
+
+def _repository(url: str) -> tuple[str, str]:
+    """Return what identifies a repository, regardless of how it is accessed."""
+    parts = urlsplit(url)
+    return parts.hostname or "", parts.path.strip("/").removesuffix(".git").lower()
+
+
+def pull_requests(patch: bytes, upstream_url: str) -> list[int]:
+    """Return the pull requests for an upstream repository that a patch is from."""
+    return [
+        int(number)
+        for field in _fields(patch, b"origin", b"applied-upstream", b"forwarded")
+        for url, number in PULL_REQUEST.findall(field)
+        if _repository(url.decode()) == _repository(upstream_url)
+    ]
+
+
+def merged_pull_request(message: str) -> Optional[int]:
+    """Return the pull request that a commit merges, according to its message."""
+    m = MERGED_PULL_REQUEST.search(message)
+    return None if m is None else int(m[m.lastindex or 0])
 
 
 class AppliedUpstream:
@@ -66,35 +107,57 @@ class AppliedUpstream:
         self._versions = (old_version, new_version)
 
     @cached_property
-    def _new_commits(self) -> list[str]:
-        """The commits that are in the new version, but not in the old one."""
-        source = UpstreamBranchSource.from_branch(
+    def _source(self) -> UpstreamBranchSource:
+        return UpstreamBranchSource.from_branch(
             self._upstream_branch, local_dir=self._tree.controldir
         )
-        commits = []
-        with source.upstream_branch.lock_read():
+
+    @cached_property
+    def _new_revisions(self) -> set[bytes]:
+        """The revisions that are in the new version, but not in the old one."""
+        with self._source.upstream_branch.lock_read():
             try:
                 old, new = (
-                    source.version_as_revisions(self._package, version)[None][0]
+                    self._source.version_as_revisions(self._package, version)[None][0]
                     for version in self._versions
                 )
             except PackageVersionNotPresent as e:
                 logging.info("Unable to check for commits in upstream: %s", e)
-                return []
-            graph = source.upstream_branch.repository.get_graph()
-            for revid in graph.find_unique_ancestors(new, [old]):
-                try:
-                    foreign_revid, _ = foreign_vcs_registry.parse_revision_id(revid)
-                except InvalidRevisionId:
-                    continue
-                if isinstance(foreign_revid, bytes):
-                    commits.append(foreign_revid.decode())
+                return set()
+            graph = self._source.upstream_branch.repository.get_graph()
+            return graph.find_unique_ancestors(new, [old])
+
+    @cached_property
+    def _new_commits(self) -> list[str]:
+        commits = []
+        for revid in self._new_revisions:
+            try:
+                foreign_revid, _ = foreign_vcs_registry.parse_revision_id(revid)
+            except InvalidRevisionId:
+                continue
+            if isinstance(foreign_revid, bytes):
+                commits.append(foreign_revid.decode())
         return commits
 
+    @cached_property
+    def _new_pull_requests(self) -> set[Optional[int]]:
+        repository = self._source.upstream_branch.repository
+        with repository.lock_read():
+            return {
+                merged_pull_request(revision.message)
+                for _, revision in repository.iter_revisions(self._new_revisions)
+                if revision is not None
+            }
+
+    def _has_commit(self, commit: str) -> bool:
+        return any(new.startswith(commit) for new in self._new_commits)
+
     def __call__(self, patch: bytes) -> bool:
-        """Check whether all commits that a patch comes from are new."""
+        """Check whether all commits or pull requests that a patch is from are new."""
         commits = origin_commits(patch)
-        return bool(commits) and all(
-            any(new.startswith(commit) for new in self._new_commits)
-            for commit in commits
+        if commits and all(self._has_commit(commit) for commit in commits):
+            return True
+        requests = pull_requests(
+            patch, urlutils.strip_segment_parameters(self._upstream_branch.user_url)
         )
+        return bool(requests) and self._new_pull_requests.issuperset(requests)
