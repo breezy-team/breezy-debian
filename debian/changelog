@@ -10,6 +10,7 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     root, which fails in user namespaces.
   * Speed up reconstructing upstream tarballs in git without pristine-tar data
     considerably, by using the time of the commit for all files.
+  * Merge files in debian/patches by merging the source that they apply to.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

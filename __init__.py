@@ -160,6 +160,12 @@ def changelog_merge_hook_factory(merger):
     return merge_changelog.ChangeLogFileMerge(merger)
 
 
+def quilt_patch_merge_hook_factory(merger):
+    from .merge_patches import QuiltPatchMerger
+
+    return QuiltPatchMerger(merger)
+
+
 def tree_debian_tag_name(tree, branch, subpath="", vendor=None):
     from .config import BUILD_TYPE_MERGE
     from .import_dsc import DistributionBranch, DistributionBranchSet
@@ -250,6 +256,13 @@ install_lazy_named_hook(
     "merge_file_content",
     changelog_merge_hook_factory,
     "Debian Changelog file merge",
+)
+install_lazy_named_hook(
+    "breezy.merge",
+    "Merger.hooks",
+    "merge_file_content",
+    quilt_patch_merge_hook_factory,
+    "Quilt patch file merge",
 )
 install_lazy_named_hook(
     "breezy.branch",
