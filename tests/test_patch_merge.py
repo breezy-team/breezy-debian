@@ -76,6 +76,32 @@ class PatchMergerTests(TestCaseInTempDir):
     def test_present(self):
         self.assertIs(None, self.merge(self.PATCH, {"file": "4\nfive\n6\n7\n8\n9\n"}))
 
+    def test_present_with_other_changes(self):
+        self.assertIs(
+            None, self.merge(self.PATCH, {"file": "4\nfive\nfive and a half\n6\n"})
+        )
+
+    def test_partly_present(self):
+        patch = (
+            b"--- a/file\n+++ b/file\n@@ -1,9 +1,9 @@\n"
+            b" 1\n-2\n+two\n 3\n 4\n 5\n 6\n 7\n-8\n+eight\n 9\n"
+        )
+        self.assertEqual(
+            self.header
+            + b"--- a/file\n+++ b/file\n"
+            + b"@@ -6,5 +6,5 @@\n 5\n 6\n 7\n-8\n+eight\n 9\n",
+            self.merge(
+                patch, {"file": "1\ntwo\ntwo and a half\n3\n4\n5\n6\n7\n8\n9\n"}
+            ),
+        )
+
+    def test_removed_line_was_replaced(self):
+        patch = b"--- a/file\n+++ b/file\n@@ -4,3 +4,2 @@\n 4\n-5\n 6\n"
+        e = self.assertRaises(
+            PatchMergeConflict, self.merge, patch, {"file": "3\n4\ncinq\n6\n7\n"}
+        )
+        self.assertEqual("file: conflicting changes", str(e))
+
     def test_gone(self):
         self.assertIs(None, self.merge(self.PATCH, {"other": "contents\n"}))
 
