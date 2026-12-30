@@ -1796,12 +1796,24 @@ def main(argv=None):
 
             patch_series_path = os.path.join(subpath, "debian/patches/series")
             if args.refresh_patches and local_tree.has_filename(patch_series_path):
+                from .applied_upstream import AppliedUpstream
                 from .quilt_refresh import (
                     QuiltError,
                     QuiltPatchPushFailure,
                     QuiltPatchDoesNotApply,
                     refresh_quilt_patches,
                 )
+
+                applied_upstream = None
+                if result.upstream_branch and result.old_upstream_version:
+                    (changelog, _) = find_changelog(local_tree, subpath, max_blocks=1)
+                    applied_upstream = AppliedUpstream(
+                        local_tree,
+                        result.upstream_branch,
+                        changelog.package,
+                        str(result.old_upstream_version),
+                        str(result.new_upstream_version),
+                    )
 
                 logging.info("Refresh quilt patches.")
                 try:
@@ -1811,6 +1823,7 @@ def main(argv=None):
                             old_tree,
                             committer=committer,
                             subpath=subpath,
+                            applied_upstream=applied_upstream,
                         )
                     else:
                         refresh_packaging_only_patches(
