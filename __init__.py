@@ -160,6 +160,12 @@ def changelog_merge_hook_factory(merger):
     return merge_changelog.ChangeLogFileMerge(merger)
 
 
+def toml_merge_hook_factory(merger):
+    from .merge_toml import TomlFileMerger
+
+    return TomlFileMerger(merger)
+
+
 def tree_debian_tag_name(tree, branch, subpath="", vendor=None):
     from .config import BUILD_TYPE_MERGE
     from .import_dsc import DistributionBranch, DistributionBranchSet
@@ -250,6 +256,13 @@ install_lazy_named_hook(
     "merge_file_content",
     changelog_merge_hook_factory,
     "Debian Changelog file merge",
+)
+install_lazy_named_hook(
+    "breezy.merge",
+    "Merger.hooks",
+    "merge_file_content",
+    toml_merge_hook_factory,
+    "TOML file merge",
 )
 install_lazy_named_hook(
     "breezy.branch",

@@ -123,6 +123,7 @@ def load_tests(loader, basic_tests, pattern):
         "test_import_dsc",
         "test_merge_changelog",
         "test_merge_package",
+        "test_merge_toml",
         "test_merge_upstream",
         "test_quilt_refresh",
         "test_repack_tarball_extra",
