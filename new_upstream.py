@@ -1205,7 +1205,7 @@ def update_debcargo_package(
     debian_revision: Optional[str],
 ) -> int:
     from .debcargo import DebcargoUnsupported, NoNewCrateVersion, update_crate
-    from .quilt_refresh import QuiltPatchDoesNotApply
+    from .quilt_refresh import QuiltPatchPortFailure
     from .source_distiller import DebcargoError
 
     try:
@@ -1224,12 +1224,8 @@ def update_debcargo_package(
             "nothing-to-do", str(e), upstream_version=e.version, transient=False
         )
         return 1
-    except QuiltPatchDoesNotApply as e:
-        report_fatal(
-            "quilt-patch-out-of-date",
-            f"Quilt patch {e.patch_name} no longer applies",
-            transient=False,
-        )
+    except QuiltPatchPortFailure as e:
+        report_fatal("quilt-patch-port-failed", str(e), transient=False)
         return 1
     except DebcargoError:
         report_fatal("debcargo-failed", "debcargo failed to run", transient=False)
@@ -1803,6 +1799,7 @@ def main(argv=None):
                     QuiltError,
                     QuiltPatchPushFailure,
                     QuiltPatchDoesNotApply,
+                    QuiltPatchPortFailure,
                     refresh_quilt_patches,
                 )
 
@@ -1836,6 +1833,9 @@ def main(argv=None):
                             committer=committer,
                             applied_upstream=applied_upstream,
                         )
+                except QuiltPatchPortFailure as e:
+                    report_fatal("quilt-patch-port-failed", str(e))
+                    return 1
                 except QuiltPatchDoesNotApply as e:
                     error_description = (
                         "Quilt patch %s no longer applies" % e.patch_name

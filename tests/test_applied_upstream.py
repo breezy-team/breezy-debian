@@ -28,7 +28,7 @@ from ..applied_upstream import (
     origin_commits,
     pull_requests,
 )
-from ..quilt_refresh import QuiltPatchDoesNotApply, refresh_quilt_patches
+from ..quilt_refresh import QuiltPatchPortFailure, refresh_quilt_patches
 
 quilt_feature = ExecutableFeature("quilt")
 
@@ -207,7 +207,7 @@ class AppliedUpstreamTests(TestCaseWithTransport):
 
     def test_drop(self):
         self.make_package("newer\n")
-        self.assertRaises(QuiltPatchDoesNotApply, self.refresh)
+        self.assertRaises(QuiltPatchPortFailure, self.refresh)
         self.refresh(applied_upstream=self.checker())
         self.assertFalse(self.packaging.has_filename("debian/patches"))
         self.assertFileEqual(
