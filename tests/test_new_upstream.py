@@ -25,7 +25,7 @@ import os
 from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
-from ....tests.features import ExecutableFeature, ModuleAvailableFeature
+from ....tests.features import ExecutableFeature
 from .. import debcargo, new_upstream
 from ..debcargo import index_path, mangle_version, newest_version
 from ..new_upstream import main
@@ -234,6 +234,56 @@ class DebcargoTests(TestCaseWithTransport):
             "quilt-patch-out-of-date", "Quilt patch fix.patch no longer applies"
         )
         self.assertFalse(self.tree.has_changes())
+
+    def test_port_patch(self):
+        self.install_debcargo(
+            FAKE_DEBCARGO.replace(
+                "#!/bin/sh -e\n",
+                """#!/bin/sh -e
+if [ "$1 $7" = "extract 0.1.0" ]; then
+    mkdir "$5"
+    printf '[a]\\nb = 1\\nc = 2\\nd = 3\\ne = 4\\nf = 5\\n' > "$5/Cargo.toml"
+    exit
+fi
+""",
+                1,
+            )
+        )
+        self.add_patches(
+            {
+                "change.patch": """\
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [a]
+-b = 1
++b = 10
+ c = 2
+ d = 3
+ e = 4
+-f = 5
++f = 50
+"""
+            },
+            {"Cargo.toml": "[a]\nb = 1\nc = 2\nd = 30\ne = 4\nf = 5\n"},
+        )
+        self.assertEqual(0, main([]))
+        self.assertFileEqual(
+            """\
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -1,6 +1,6 @@
+ [a]
+-b = 1
++b = 10
+ c = 2
+ d = 30
+ e = 4
+-f = 5
++f = 50
+""",
+            "debian/patches/change.patch",
+        )
 
     def test_debcargo_fails(self):
         self.install_debcargo("#!/bin/sh\nexit 1\n")
