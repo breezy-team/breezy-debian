@@ -821,6 +821,7 @@ def refresh_packaging_only_patches(
     old_upstream_version: str,
     new_upstream_version: str,
     committer: Optional[str] = None,
+    update_changelog: bool = True,
 ) -> None:
     """Refresh the patches in a tree that doesn't have the upstream source."""
     from .patch_merge import PatchMerger
@@ -836,18 +837,21 @@ def refresh_packaging_only_patches(
         with PatchMerger(
             partial(unpack, old_upstream_version), old_patches(tree, subpath)
         ) as merger:
-            dropped = refresh_patches(tree.abspath(patches_path), source_dir, merger)
-    if dropped:
-        with ChangelogEditor(
-            tree.abspath(os.path.join(debian_path, "changelog"))
-        ) as editor:
-            for name, reason in dropped.items():
-                editor.add_entry([f"Drop patch {name}, {reason}."])
-        gone = [os.path.join(patches_path, name) for name in dropped]
+            changes = refresh_patches(tree.abspath(patches_path), source_dir, merger)
+    message = "Refresh patches."
+    if changes:
+        message += "\n\n" + "".join(f"* {line}\n" for line in changes.values())
+        if update_changelog:
+            with ChangelogEditor(
+                tree.abspath(os.path.join(debian_path, "changelog"))
+            ) as editor:
+                for line in changes.values():
+                    editor.add_entry([line])
+        gone = [os.path.join(patches_path, name) for name in changes]
         gone += [os.path.join(patches_path, "series"), patches_path]
         tree.remove([path for path in gone if not tree.has_filename(path)])
     try:
-        tree.commit("Refresh patches.", committer=committer, allow_pointless=False)
+        tree.commit(message, committer=committer, allow_pointless=False)
     except PointlessCommit:
         pass
 
@@ -1712,6 +1716,7 @@ def main(argv=None):
                             old_tree,
                             committer=committer,
                             subpath=subpath,
+                            update_changelog=update_changelog,
                         )
                     else:
                         refresh_packaging_only_patches(
@@ -1720,6 +1725,7 @@ def main(argv=None):
                             str(result.old_upstream_version),
                             str(result.new_upstream_version),
                             committer=committer,
+                            update_changelog=update_changelog,
                         )
                 except QuiltPatchPortFailure as e:
                     report_fatal("quilt-patch-port-failed", str(e))
