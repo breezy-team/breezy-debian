@@ -113,6 +113,9 @@ class _SourceStore:
         self._store.add_object(blob)
         return blob.id
 
+    def get_blob(self, sha: bytes) -> bytes:
+        return self._store[sha].data
+
     def tree(self, entries: Entries) -> Tree:
         commit = Commit()
         commit.tree = commit_tree(

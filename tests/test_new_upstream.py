@@ -21,13 +21,15 @@
 import io
 import json
 import os
+from typing import ClassVar
 
 from debian.changelog import Changelog
 
 from ....tests import TestCase, TestCaseWithTransport
 from ....tests.features import ExecutableFeature
 from .. import debcargo, new_upstream
-from ..debcargo import index_path, mangle_version, newest_version
+from ..apt_repo import Apt
+from ..debcargo import choose_versions, index_path, mangle_version, newest_version
 from ..new_upstream import main
 
 quilt_feature = ExecutableFeature("quilt")
@@ -81,6 +83,69 @@ class CrateVersionTests(TestCase):
         self.assertEqual("0.4.10", newest_version(versions, "0.4"))
         self.assertEqual("0.9.0+1-2", newest_version(versions, "0.9"))
         self.assertIs(None, newest_version(versions, "1"))
+
+
+class FakeApt(Apt):
+    """An archive with some of the crates in Debian."""
+
+    VERSIONS: ClassVar[dict[str, str]] = {
+        "librust-bit-set-dev": "0.8.0-1",
+        "librust-criterion-dev": "0.5.1-12",
+        "librust-rand-dev": "0.10.3+ds-1",
+        "librust-rand-0.8-dev": "0.8.8+ds-1",
+    }
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_tp, exc_val, exc_tb):
+        return False
+
+    def iter_binaries(self):
+        for name, version in self.VERSIONS.items():
+            yield {"Package": name, "Version": version}
+
+
+class ChooseVersionsTests(TestCase):
+    def assertChosen(self, winner, crate, versions, only_file=True, extra=""):
+        base, patched, new = (
+            f'# Comment\n[dev-dependencies.{crate}]\nversion = "{v}"\n'.encode()
+            for v in versions
+        )
+        patched += extra.encode()
+        self.assertEqual(
+            {
+                "upstream": (base, base),
+                "patch": (new, patched),
+                "neither": (base, patched),
+            }[winner],
+            choose_versions(FakeApt(), base, patched, new, only_file),
+        )
+
+    def test_upstream_available(self):
+        self.assertChosen("upstream", "bit-set", ("0.5", "0.6", "0.8"))
+        self.assertChosen("upstream", "bit_set", ("0.5", ">=0.5, <0.9", "0.8"))
+        self.assertChosen("upstream", "rand", ("0.7", "0.10", "0.8.5"))
+
+    def test_same_change_upstream(self):
+        self.assertChosen("patch", "criterion", ("0.7", "0.5", "0.5"))
+
+    def test_only_patch_available(self):
+        self.assertChosen("patch", "criterion", ("0.7", "0.5", "0.8"))
+        self.assertChosen("patch", "bit-set", ("0.10", ">=0.8, <0.10", "0.11"), False)
+
+    def test_neither_available(self):
+        self.assertChosen("neither", "criterion", ("0.7", "0.6", "0.8"))
+        self.assertChosen("neither", "missing", ("0.7", "0.6", "0.8"))
+
+    def test_upstream_available_but_patch_changes_more(self):
+        versions = ("0.9.0", "0.8.0", "0.10.0")
+        self.assertChosen("neither", "rand", versions, only_file=False)
+        self.assertChosen("neither", "rand", versions, extra="features = []\n")
+        self.assertChosen("neither", "rand", versions, extra="[features]\na = []\n")
+
+    def test_no_conflict(self):
+        self.assertChosen("neither", "criterion", ("0.7", "0.5", "0.7"))
 
 
 class DebcargoTests(TestCaseWithTransport):
@@ -274,6 +339,25 @@ fi
         )
         self.assertEqual(0, main([]))
         self.assertFileEqual(self.CHANGE_PATCH % 30, "debian/patches/change.patch")
+
+    def test_port_dependency_version(self):
+        manifest = '[dependencies.criterion]\nversion = "%s"\n'
+        self.install_debcargo(
+            "#!/bin/sh -e\n"
+            'if [ "$1 $7" = "extract 0.1.0" ]; then\n'
+            f'mkdir "$5"\ncat > "$5/Cargo.toml" <<EOF\n{manifest % "0.7"}EOF\n'
+            "exit\nfi\n" + FAKE_DEBCARGO.replace("#!/bin/sh -e\n", "", 1)
+        )
+        self.overrideAttr(debcargo, "LocalApt", FakeApt)
+        patch = (
+            "--- a/Cargo.toml\n+++ b/Cargo.toml\n@@ -1,2 +1,2 @@\n"
+            ' [dependencies.criterion]\n-version = "%s"\n+version = "0.5"\n'
+        )
+        self.add_patches(
+            {"relax-deps.patch": patch % "0.7"}, {"Cargo.toml": manifest % "0.8"}
+        )
+        self.assertEqual(0, main([]))
+        self.assertFileEqual(patch % "0.8", "debian/patches/relax-deps.patch")
 
     def test_port_patch_repacked(self):
         self.install_debcargo_with_old_crate(

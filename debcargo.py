@@ -26,19 +26,27 @@ the crate when building the source package.
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import tomllib
-from typing import Iterable, NamedTuple, Optional
+from typing import Any, Iterable, Iterator, NamedTuple, Optional
 from urllib.request import urlopen
 
+import tomlkit
 from debian.changelog import Version
 from debmutate.changelog import ChangelogEditor
-from debmutate.debcargo import parse_debcargo_source_name
+from debmutate.debcargo import (
+    debcargo_version_to_semver,
+    parse_debcargo_source_name,
+)
+from semantic_version import NpmSpec
+from semantic_version import Version as CrateVersion
 
 from ...errors import BzrError
 from ...workingtree import WorkingTree
-from .patch_merge import PatchMergeConflict, PatchMerger
+from .apt_repo import Apt, LocalApt
+from .patch_merge import Entries, PatchMergeConflict, PatchMerger
 from .quilt_refresh import old_patches, refresh_patches
 from .source_distiller import DebcargoError, cargo_translate_dashes
 from .util import find_changelog
@@ -133,6 +141,110 @@ def run_debcargo(
         raise DebcargoError() from e
 
 
+def iter_dependencies(manifest: dict[str, Any]) -> Iterator[tuple[Any, dict]]:
+    """Find the dependencies in a Cargo.toml that have a version.
+
+    Returns: iterator over keys and tables that have the version under "version"
+    """
+    for prefix, section in [("", manifest), *manifest.get("target", {}).items()]:
+        for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for name, dependency in section.get(kind, {}).items():
+                # Published crates always use a table.
+                if isinstance(dependency, dict) and "version" in dependency:
+                    yield (prefix, kind, name), dependency
+
+
+def is_available(apt: Apt, crate: str, requirement: str) -> bool:
+    """Check whether the archive has a version of a crate that is accepted."""
+    spec = NpmSpec(
+        " ".join(
+            # Without an operator, Cargo accepts all compatible versions.
+            "^" + part if part[0].isdigit() and "*" not in part else part
+            for part in requirement.replace(" ", "").split(",")
+        )
+    )
+    # Older versions can be in packages like librust-rand-0.8-dev.
+    suffixes = {""}
+    for major, minor in re.findall(r"(?<![\d.])(\d+)(?:\.(\d+))?", requirement):
+        suffixes.add(f"-{major}" if major != "0" else f"-0.{minor or 0}")
+    name = crate.replace("_", "-").lower()
+    return any(
+        CrateVersion(
+            debcargo_version_to_semver(Version(binary["Version"]).upstream_version)
+        )
+        in spec
+        for suffix in suffixes
+        for binary in apt.iter_binary_by_name(f"librust-{name}{suffix}-dev")
+    )
+
+
+def _without_versions(contents: bytes) -> dict[str, Any]:
+    manifest = tomllib.loads(contents.decode())
+    for _, dependency in iter_dependencies(manifest):
+        del dependency["version"]
+    return manifest
+
+
+def choose_versions(
+    apt: Apt, base: bytes, patched: bytes, new: bytes, only_file: bool
+) -> tuple[bytes, bytes]:
+    """Decide on versions of dependencies that both a patch and upstream changed.
+
+    A patch for a dependency isn't needed if the archive has a version that upstream
+    now supports. It still is if the archive only has the version from the patch.
+
+    Args:
+      apt: archive that the package is going to be built with
+      base: Cargo.toml in the old version
+      patched: Cargo.toml in the old version, with the patch applied
+      new: Cargo.toml in the new version
+      only_file: whether the patch doesn't change any other files
+    Returns: base and patched, updated so that the chosen versions don't conflict
+    """
+    base_doc, patched_doc = (tomlkit.parse(x.decode()) for x in (base, patched))
+    base_deps, patched_deps = (
+        dict(iter_dependencies(d)) for d in (base_doc, patched_doc)
+    )
+    new_deps = dict(iter_dependencies(tomllib.loads(new.decode())))
+    # Changes to the code or features may depend on the version in the patch.
+    only_versions = only_file and _without_versions(base) == _without_versions(patched)
+    for key in base_deps.keys() & patched_deps.keys() & new_deps.keys():
+        old, wanted, upstream = (
+            str(deps[key]["version"]) for deps in (base_deps, patched_deps, new_deps)
+        )
+        if old in (wanted, upstream):
+            continue
+        crate = new_deps[key].get("package", key[-1])
+        if wanted == upstream:
+            base_deps[key]["version"] = upstream
+        elif is_available(apt, crate, upstream):
+            if only_versions:
+                patched_deps[key]["version"] = old
+        elif is_available(apt, crate, wanted):
+            base_deps[key]["version"] = upstream
+    return base_doc.as_string().encode(), patched_doc.as_string().encode()
+
+
+class CratePatchMerger(PatchMerger):
+    """Ports patches for crates, using the versions of dependencies in the archive."""
+
+    def _merge(self, base: Entries, patched: Entries, new: Entries) -> bytes:
+        path = "Cargo.toml"
+        sides = [entries.get(path) for entries in (base, patched, new)]
+        if None not in sides and len(set(sides)) == 3:
+            assert self._sources is not None
+            changed = {p for p in base | patched if base.get(p) != patched.get(p)}
+            with LocalApt() as apt:
+                chosen = choose_versions(
+                    apt,
+                    *(self._sources.get_blob(sha) for _, sha in sides),
+                    only_file=changed == {path},
+                )
+            for entries, contents in zip((base, patched), chosen):
+                entries[path] = (entries[path][0], self._sources.add_blob(contents))
+        return super()._merge(base, patched, new)
+
+
 def update_crate(
     tree: WorkingTree,
     subpath: str = "",
@@ -188,7 +300,7 @@ def update_crate(
                     old_crate_version,
                 )
 
-            with PatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
+            with CratePatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
                 changes = refresh_patches(patches_path, source_dir, merger)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
