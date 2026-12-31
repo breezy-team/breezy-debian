@@ -124,6 +124,7 @@ def load_tests(loader, basic_tests, pattern):
         "test_merge_changelog",
         "test_merge_package",
         "test_merge_upstream",
+        "test_new_upstream_dist",
         "test_quilt_refresh",
         "test_repack_tarball_extra",
         "test_revspec",

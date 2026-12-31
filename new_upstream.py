@@ -1244,6 +1244,9 @@ def main(argv=None):
                         version,
                         target_dir,
                         args.dist_command,
+                        # Release tools can need the repository, or files such as
+                        # .gitignore that exports don't have.
+                        include_controldir=True,
                         subpath=subpath,
                     )
                 except MissingNestedTree as e:
