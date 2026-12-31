@@ -32,7 +32,7 @@ from breezy.git.remote import RemoteGitError
 import breezy.plugins.launchpad  # noqa: F401
 from breezy.workingtree import WorkingTree
 
-from debian.changelog import Version, ChangelogParseError
+from debian.changelog import Changelog, Version, ChangelogParseError
 
 from breezy import errors, urlutils
 
@@ -834,6 +834,20 @@ class MergeUpstreamResult:
         return (self.old_upstream_version, self.new_upstream_version)
 
 
+def document_commits(tree: WorkingTree, changelog_path: str) -> None:
+    """Add commits that are not in the changelog yet with "gbp dch"."""
+    from debmutate.changelog import distribution_is_unreleased, gbp_dch
+
+    original = tree.get_file_text(changelog_path)
+    gbp_dch(tree.basedir)
+    with tree.get_file(changelog_path) as f:
+        changelog = Changelog(f, max_blocks=1)
+    if not distribution_is_unreleased(changelog.distributions):
+        # Without any new commits, "gbp dch" changes the date of the last
+        # release.
+        tree.put_file_bytes_non_atomic(changelog_path, original)
+
+
 def merge_upstream(  # noqa: C901
     tree: Tree,
     version_kind: str = "release",
@@ -1043,6 +1057,12 @@ def merge_upstream(  # noqa: C901
             raise UpstreamMergeConflicted(old_upstream_version, conflicts)
         raise UpstreamAlreadyMerged(new_upstream_version)
 
+    if not update_changelog:
+        # We need to run "gbp dch" here, since the next "gbp dch" runs won't
+        # pick up the pending changes, as we're about to change
+        # debian/changelog.
+        document_commits(tree, os.path.join(debian_path, "changelog"))
+
     try:
         with ChangelogEditor(
             tree.abspath(os.path.join(debian_path, "changelog"))
@@ -1054,13 +1074,6 @@ def merge_upstream(  # noqa: C901
                     new_upstream_version, debian_revision, cl[0].version.epoch
                 )
             )
-            if not update_changelog:
-                # We need to run "gbp dch" here, since the next "gbp dch" runs
-                # won't pick up the pending changes, as we're about to change
-                # debian/changelog.
-                from debmutate.changelog import gbp_dch
-
-                gbp_dch(tree.basedir)
             cl.auto_version(new_version)
 
             cl.add_entry([upstream_merge_changelog_line(new_upstream_version)])
