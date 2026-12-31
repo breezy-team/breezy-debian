@@ -37,7 +37,7 @@ from breezy.merge import Merge3Merger
 from breezy.textfile import check_text_lines
 from breezy.tree import Tree, find_previous_path
 from dulwich.index import blob_from_path_and_stat, cleanup_mode, commit_tree
-from dulwich.objects import Commit
+from dulwich.objects import Blob, Commit
 from merge3 import Merge3
 from patiencediff import PatienceSequenceMatcher
 
@@ -155,6 +155,11 @@ class _SourceStore:
         self._store.add_objects(blobs)
         return entries
 
+    def add_blob(self, contents: bytes) -> bytes:
+        blob = Blob.from_string(contents)
+        self._store.add_object(blob)
+        return blob.id
+
     def tree(self, entries: Entries) -> Tree:
         commit = Commit()
         commit.tree = commit_tree(
@@ -270,6 +275,11 @@ class PatchMerger:
                 # There is nothing left to patch.
                 del base[path]
                 patched.pop(path, None)
+        for path in patched:
+            if path in new and path not in base:
+                # If it is similar to another file, then Breezy would see it as a
+                # copy, and overwrite what upstream has added.
+                base[path] = (new[path][0], self._sources.add_blob(b""))
         base_tree = self._sources.tree(base)
         patched_tree = self._sources.tree(patched)
         with base_tree.lock_read(), patched_tree.lock_read(), new_tree.lock_read():
