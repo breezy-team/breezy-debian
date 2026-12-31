@@ -158,6 +158,42 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
         self.assertFileEqual("other.patch\n", "debian/patches/series")
         self.assertFalse(tree.has_filename("debian/patches/fix.patch"))
 
+    def test_subpath(self):
+        self.overrideEnv("DEBFULLNAME", "Joe Example")
+        self.overrideEnv("DEBEMAIL", "joe@example.com")
+        tree = self.make_branch_and_tree(".")
+        self.build_tree_contents(
+            [
+                ("sub/",),
+                ("sub/a", "new\n"),
+                ("sub/b", "b\n"),
+                ("sub/debian/",),
+                ("sub/debian/changelog", CHANGELOG),
+                ("sub/debian/patches/",),
+                ("sub/debian/patches/series", "fix.patch\nother.patch\n"),
+                ("sub/debian/patches/fix.patch", PATCH),
+                ("sub/debian/patches/other.patch", OTHER_PATCH),
+            ]
+        )
+        tree.smart_add(["."])
+        tree.commit("Initial commit.", committer="Joe Example <joe@example.com>")
+        with tree.lock_write():
+            refresh_quilt_patches(
+                tree, committer="Joe Example <joe@example.com>", subpath="sub"
+            )
+        with tree.lock_read():
+            self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
+        self.assertFileEqual("other.patch\n", "sub/debian/patches/series")
+        self.assertFalse(tree.has_filename("sub/debian/patches/fix.patch"))
+        self.assertFileEqual("b\n", "sub/b")
+        self.assertFileEqual(
+            CHANGELOG.replace(
+                "release.\n",
+                "release.\n  * Drop patch fix.patch, present upstream.\n",
+            ),
+            "sub/debian/changelog",
+        )
+
     def test_reverse_applies_with_fuzz(self):
         tree = self.make_tree({"fix.patch": REMOVE_DEPENDENCY_PATCH})
         self.build_tree_contents([("deps", DEPENDENCY)])
