@@ -149,6 +149,25 @@ class MergeTomlFileTests(TestCaseWithTransport):
         )
         self.assertFileEqual(b"a = 2\n", "this/debcargo.toml")
 
+    def test_moved_table(self):
+        # difflib can match the lines of these without a conflict, but the
+        # algorithm that Breezy uses can not.
+        profile = b"[profile]\nlevel = 3\n\n"
+        foo = b'[foo]\nversion = "1"\noptional = true\n\n'
+        bar = b'[bar]\nversion = "1"\noptional = true\n\n'
+        new_foo = foo.replace(b'"1"', b'"2"')
+        self.assertEqual(
+            [],
+            self.merge(
+                profile + foo + bar,
+                foo + profile + bar + b"[features]\n",
+                profile + new_foo + bar,
+            ),
+        )
+        self.assertFileEqual(
+            new_foo + profile + bar + b"[features]\n", "this/debcargo.toml"
+        )
+
     def test_conflict(self):
         self.assertEqual(1, len(self.merge(b"a = 1\n", b"a = 2\n", b"a = 3\n")))
         self.assertFileEqual(
