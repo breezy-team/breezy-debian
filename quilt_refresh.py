@@ -26,7 +26,6 @@ from functools import partial
 from typing import Optional
 
 from debmutate.changelog import ChangelogEditor
-from breezy.plugins.debian.changelog import debcommit
 from breezy.commit import PointlessCommit
 from breezy.export import export
 from breezy.tree import Tree
@@ -152,6 +151,7 @@ def refresh_quilt_patches(
     committer: Optional[str] = None,
     subpath: str = "",
     applied_upstream: Optional[Callable[[bytes], bool]] = None,
+    update_changelog: bool = True,
 ) -> None:
     """Refresh the patches in a tree that has the upstream source.
 
@@ -160,6 +160,8 @@ def refresh_quilt_patches(
         longer apply
       applied_upstream: checks whether upstream has applied a patch, so that it
         can be dropped if it no longer applies
+      update_changelog: whether to add changelog entries for patches that are
+        ported or dropped
     """
     patches = QuiltPatches(local_tree, os.path.join(subpath, "debian/patches"))
     patches.upgrade()
@@ -168,6 +170,7 @@ def refresh_quilt_patches(
         partial(export, old_tree, format="dir"), old_patches(old_tree, subpath)
     ) as merger:
         for name in patches.unapplied():
+            contents = None
             # If it still applies then upstream may have reverted it.
             if (
                 applied_upstream is not None
@@ -187,16 +190,20 @@ def refresh_quilt_patches(
                     reason = "present upstream"
                 else:
                     contents = _port_patch(merger, name, local_tree.basedir)
-                    if contents is not None:
-                        path = os.path.join(patches.patches_dir, name)
-                        local_tree.put_file_bytes_non_atomic(path, contents)
-                        _push_and_refresh(patches, name)
-                        continue
                     reason = "no longer needed"
-            paths = drop_patch(local_tree, patches, name) + [changelog_path]
-            with ChangelogEditor(local_tree.abspath(changelog_path)) as cl:
-                cl.add_entry([f"Drop patch {name}, {reason}."])
-            debcommit(local_tree, committer=committer, subpath=subpath, paths=paths)
+            if contents is None:
+                description = _dropped(name, reason)
+                paths = drop_patch(local_tree, patches, name)
+            else:
+                description = _ported(name)
+                paths = [os.path.join(patches.patches_dir, name)]
+                local_tree.put_file_bytes_non_atomic(paths[0], contents)
+                _push_and_refresh(patches, name)
+            if update_changelog:
+                with ChangelogEditor(local_tree.abspath(changelog_path)) as cl:
+                    cl.add_entry([description])
+                paths.append(changelog_path)
+            local_tree.commit(description, committer=committer, specific_files=paths)
     if local_tree.has_filename(patches.series_path):
         patches.pop_all()
     try:
@@ -205,6 +212,14 @@ def refresh_quilt_patches(
         )
     except PointlessCommit:
         pass
+
+
+def _dropped(name: str, reason: str) -> str:
+    return f"Drop patch {name}, {reason}."
+
+
+def _ported(name: str) -> str:
+    return f"Port patch {name} to the new upstream version."
 
 
 def _port_patch(merger: PatchMerger, name: str, source_dir: str) -> Optional[bytes]:
@@ -234,14 +249,15 @@ def refresh_patches(
       merger: used to port patches that no longer apply
       applied_upstream: checks whether upstream has applied a patch, so that it
         can be dropped if it no longer applies
-    Returns: names of the patches that were dropped, with the reason
+    Returns: changelog lines for the patches that were ported or dropped, by name
     Raises:
       QuiltPatchPortFailure: if a patch no longer applies and can't be ported
     """
     new_patches_path = os.path.join(source_dir, PATCHES_DIR)
     shutil.copytree(patches_path, new_patches_path)
     quilt = partial(run_quilt, working_dir=source_dir, patches_dir=PATCHES_DIR)
-    dropped = {}
+    changes = {}
+    dropped = []
     refreshed = []
     for name in quilt_unapplied(source_dir, PATCHES_DIR):
         try:
@@ -250,14 +266,16 @@ def refresh_patches(
         except QuiltError as e:
             if e.stdout.rstrip().endswith("can be reverse-applied"):
                 quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
-                dropped[name] = "present upstream"
+                dropped.append(name)
+                changes[name] = _dropped(name, "present upstream")
                 continue
         if applied_upstream is not None:
             with open(os.path.join(new_patches_path, name), "rb") as f:
                 patch = f.read()
             if applied_upstream(patch):
                 quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
-                dropped[name] = "applied upstream"
+                dropped.append(name)
+                changes[name] = _dropped(name, "applied upstream")
                 continue
         try:
             quilt(["push", name])
@@ -265,11 +283,13 @@ def refresh_patches(
             contents = _port_patch(merger, name, source_dir)
             if contents is None:
                 quilt_delete(source_dir, name, PATCHES_DIR, remove=True)
-                dropped[name] = "no longer needed"
+                dropped.append(name)
+                changes[name] = _dropped(name, "no longer needed")
                 continue
             with open(os.path.join(new_patches_path, name), "wb") as f:
                 f.write(contents)
             quilt(["push", name])
+            changes[name] = _ported(name)
         quilt(["refresh", "-p", "ab", "--no-index"])
         refreshed.append(name)
 
@@ -286,4 +306,4 @@ def refresh_patches(
             os.unlink(series_path)
         if not os.listdir(patches_path):
             os.rmdir(patches_path)
-    return dropped
+    return changes

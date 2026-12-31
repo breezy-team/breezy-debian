@@ -38,7 +38,7 @@ rust-foo (0.1.0-1) unstable; urgency=medium
 
 
 class PackagingOnlyTests(TestCaseWithTransport):
-    def test_refresh_patches(self):
+    def refresh_patches(self, **kwargs):
         self.requireFeature(quilt_feature)
         self.overrideEnv("DEBFULLNAME", "Joe Example")
         self.overrideEnv("DEBEMAIL", "joe@example.com")
@@ -66,13 +66,29 @@ class PackagingOnlyTests(TestCaseWithTransport):
 
         self.overrideAttr(new_upstream, "unpack_upstream", unpack_upstream)
         new_upstream.refresh_packaging_only_patches(
-            tree, "", "0.1.0", "0.2.0", committer="Joe Example <joe@example.com>"
+            tree,
+            "",
+            "0.1.0",
+            "0.2.0",
+            committer="Joe Example <joe@example.com>",
+            **kwargs,
         )
         self.assertFalse(tree.has_changes())
         self.assertFileEqual("keep.patch\n", "debian/patches/series")
         self.assertFalse(tree.basis_tree().has_filename("debian/patches/gone.patch"))
+        self.assertEqual(
+            "Refresh patches.\n\n* Drop patch gone.patch, no longer needed.\n",
+            tree.branch.repository.get_revision(tree.last_revision()).message,
+        )
+
+    def test_refresh_patches(self):
+        self.refresh_patches()
         with open("debian/changelog") as f:
             self.assertIn(
                 "  * Drop patch gone.patch, no longer needed.",
                 list(Changelog(f)[0].changes()),
             )
+
+    def test_refresh_patches_without_changelog_update(self):
+        self.refresh_patches(update_changelog=False)
+        self.assertFileEqual(CHANGELOG, "debian/changelog")

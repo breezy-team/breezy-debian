@@ -98,6 +98,10 @@ LINES_PATCH = """\
  7
 """
 PORTED_PATCH = LINES_PATCH.replace(" 4\n", " four\n")
+PORTED_CHANGELOG = CHANGELOG.replace(
+    "release.\n",
+    "release.\n  * Port patch fix.patch to the new upstream version.\n",
+)
 
 
 class RefreshQuiltPatchesTests(TestCaseWithTransport):
@@ -174,7 +178,7 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
         self.assertEqual(revid, tree.last_revision())
         self.assertFileEqual(REMOVE_DEPENDENCY_PATCH, "debian/patches/fix.patch")
 
-    def test_port_with_old_tree(self):
+    def port_with_old_tree(self, **kwargs):
         tree = self.make_tree({"fix.patch": LINES_PATCH})
         self.build_tree_contents([("lines", LINES)])
         tree.smart_add(["."])
@@ -186,12 +190,25 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
                 tree,
                 committer="Joe Example <joe@example.com>",
                 old_tree=tree.branch.repository.revision_tree(old_revid),
+                **kwargs,
             )
+        with tree.lock_read():
+            self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
+        self.assertEqual(
+            "Port patch fix.patch to the new upstream version.",
+            tree.branch.repository.get_revision(tree.last_revision()).message,
+        )
+
+    def test_port_with_old_tree(self):
+        self.port_with_old_tree()
         self.assertFileEqual(NEW_LINES, "lines")
         with open("debian/patches/fix.patch") as f:
             self.assertEqual(PORTED_PATCH.splitlines()[2:], f.read().splitlines()[4:])
-        with tree.lock_read():
-            self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
+        self.assertFileEqual(PORTED_CHANGELOG, "debian/changelog")
+
+    def test_port_without_changelog_update(self):
+        self.port_with_old_tree(update_changelog=False)
+        self.assertFileEqual(CHANGELOG, "debian/changelog")
 
     def test_file_is_gone(self):
         tree = self.make_tree({"fix.patch": OTHER_PATCH, "other.patch": PATCH})
@@ -233,10 +250,14 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             ]
         )
         with PatchMerger(partial(shutil.copytree, "old"), old_patches(tree)) as m:
-            dropped = refresh_patches("debian/patches", os.path.abspath("new"), m)
+            changes = refresh_patches("debian/patches", os.path.abspath("new"), m)
         self.assertEqual(
-            {"present.patch": "present upstream", "gone.patch": "no longer needed"},
-            dropped,
+            {
+                "present.patch": "Drop patch present.patch, present upstream.",
+                "gone.patch": "Drop patch gone.patch, no longer needed.",
+                "port.patch": "Port patch port.patch to the new upstream version.",
+            },
+            changes,
         )
         self.assertEqual(["port.patch", "series"], sorted(os.listdir("debian/patches")))
         self.assertFileEqual("port.patch\n", "debian/patches/series")
@@ -255,8 +276,10 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             ]
         )
         with PatchMerger(partial(shutil.copytree, "old"), old_patches(tree)) as m:
-            dropped = refresh_patches(
+            changes = refresh_patches(
                 "debian/patches", os.path.abspath("new"), m, lambda patch: True
             )
-        self.assertEqual({"applied.patch": "applied upstream"}, dropped)
+        self.assertEqual(
+            {"applied.patch": "Drop patch applied.patch, applied upstream."}, changes
+        )
         self.assertFileEqual("applies.patch\n", "debian/patches/series")
