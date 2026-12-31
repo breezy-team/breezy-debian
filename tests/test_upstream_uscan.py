@@ -108,7 +108,7 @@ class UScanSourceTests(TestCaseWithTransport):
         self.assertEqual(["foo_1.1.orig.tar.gz"], self.fetch("1.1"))
 
     def test_fetch_dfsg_suffix(self):
-        self.assertEqual(["foo_1.1.orig.tar.gz"], self.fetch("1.1+ds"))
+        self.assertEqual(["foo_1.1+ds.orig.tar.gz"], self.fetch("1.1+ds"))
 
     def test_fetch_signed_git_tag(self):
         for name in ["uscan", "gpg", "gpgv", "git"]:

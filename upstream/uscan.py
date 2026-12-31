@@ -323,7 +323,13 @@ class UScanSource(UpstreamSource):
                     raise PackageVersionNotPresent(package, version, self)
             ret = []
             for src in orig_files:
-                dst = os.path.join(target_dir, os.path.basename(src))
+                # The name has the version that uscan found, without our suffix.
+                name = re.sub(
+                    r"^%s_.*?(?=\.orig[-.])" % re.escape(package),
+                    lambda m: f"{package}_{version}",
+                    os.path.basename(src),
+                )
+                dst = os.path.join(target_dir, name)
                 ret.append(dst)
                 shutil.copy(os.path.join(tmpdir, src), dst)
 
