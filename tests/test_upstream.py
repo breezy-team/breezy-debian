@@ -86,6 +86,7 @@ from ..upstream.pristinetar import (
     upstream_tag_version,
     GitPristineTarSource,
     BzrPristineTarSource,
+    UpstreamBranchNameConflict,
 )
 
 
@@ -1362,6 +1363,40 @@ upstream-tag = blah-%(version%~%-)s
                 ],
             )
         )
+
+
+    def test_import_conflicting_branch_name(self):
+        for existing, configured in [
+            ("upstream", "upstream/latest"),
+            ("upstream/latest", "upstream"),
+        ]:
+            tree = self.make_branch_and_tree(f"for-{existing}", format="git")
+            self.build_tree_contents(
+                [
+                    (f"for-{existing}/debian/",),
+                    (
+                        f"for-{existing}/debian/gbp.conf",
+                        f"[DEFAULT]\nupstream-branch = {configured}\n",
+                    ),
+                ]
+            )
+            tree.add(["debian", "debian/gbp.conf"])
+            tree.commit("Add packaging")
+            tree.controldir.push_branch(tree.branch, name=existing)
+            source = GitPristineTarSource.from_tree(tree)
+            e = self.assertRaises(
+                UpstreamBranchNameConflict,
+                source.import_component_tarball,
+                "foo",
+                "1.0",
+                tree,
+                [],
+            )
+            self.assertEqual(
+                f"Unable to create the upstream branch {configured}, since there is "
+                f"already a branch {existing}.",
+                str(e),
+            )
 
 
 class BzrPristineTarSourceTests(TestCaseWithTransport):

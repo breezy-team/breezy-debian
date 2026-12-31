@@ -104,6 +104,16 @@ class PristineTarDeltaExists(PristineTarError):
     _fmt = "An existing pristine tar entry exists for %(filename)s"
 
 
+class UpstreamBranchNameConflict(BzrError):
+    _fmt = (
+        "Unable to create the upstream branch %(name)s, since there is already "
+        "a branch %(existing)s."
+    )
+
+    def __init__(self, name, existing):
+        BzrError.__init__(self, name=name, existing=existing)
+
+
 def git_store_pristine_tar(branch, filename, tree_id, delta, force=False):
     tree = branch.create_memorytree()
     with tree.lock_write():
@@ -825,6 +835,13 @@ class GitPristineTarSource(BasePristineTarSource):
             name += "/%s" % component
         return name
 
+    def _check_branch_name(self):
+        """Check that git can store the upstream branch next to the other ones."""
+        name = self.branch.name
+        for other in self.branch.controldir.branch_names():
+            if name.startswith(f"{other}/") or other.startswith(f"{name}/"):
+                raise UpstreamBranchNameConflict(name, other)
+
     def import_component_tarball(
         self,
         package,
@@ -856,6 +873,7 @@ class GitPristineTarSource(BasePristineTarSource):
         :param reuse_existing: Whether to reuse existing tarballs, or raise
             an error
         """
+        self._check_branch_name()
         if exclude is None:
             exclude = []
         if files_excluded:

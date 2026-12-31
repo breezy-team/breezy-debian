@@ -92,6 +92,7 @@ from .repack_tarball import (
 
 from .upstream.pristinetar import (
     PristineTarError,
+    UpstreamBranchNameConflict,
     get_pristine_tar_source,
 )
 
@@ -1397,6 +1398,14 @@ def main(argv=None):
             return 1
         except PristineTarError as e:
             report_fatal("pristine-tar-error", "Pristine tar error: %s" % e)
+            return 1
+        except UpstreamBranchNameConflict as e:
+            report_fatal(
+                "upstream-branch-name-conflict",
+                str(e),
+                hint="Check upstream-branch in debian/gbp.conf.",
+                transient=False,
+            )
             return 1
         except UpstreamBranchUnavailable as e:
             error_description = "The upstream branch at {} was unavailable: {}".format(
