@@ -38,6 +38,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     request that is in the new version, if they no longer apply.
   * deb-new-upstream: Report a proper error if the upstream branch in
     debian/gbp.conf can't be created because of the name of another branch.
+  * deb-new-upstream: When porting patches for Cargo.toml, use the versions of
+    dependencies in the archive to decide which requirement to keep.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
