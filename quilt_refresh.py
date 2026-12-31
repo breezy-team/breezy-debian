@@ -28,9 +28,18 @@ from breezy.tree import Tree
 
 from breezy.plugins.quilt.quilt import (
     QuiltError,
-    QuiltPatches,
 )
-from breezy.plugins.quilt.wrapper import run_quilt
+from breezy.plugins.quilt.wrapper import (
+    quilt_delete,
+    quilt_pop_all,
+    quilt_push,
+    quilt_series,
+    quilt_unapplied,
+    quilt_upgrade,
+    run_quilt,
+)
+
+PATCHES_DIR = "debian/patches"
 
 
 class QuiltPatchPushFailure(Exception):
@@ -45,7 +54,7 @@ class QuiltPatchDoesNotApply(Exception):
         self.error_lines = error_lines
 
 
-def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
+def reverse_applies_exactly(package_dir: str, name: str) -> bool:
     """Check whether a patch can be reverse-applied without any fuzz.
 
     With fuzz, quilt also says so for e.g. a patch that removes something that
@@ -54,9 +63,8 @@ def reverse_applies_exactly(patches: QuiltPatches, name: str) -> bool:
     try:
         run_quilt(
             ["push", "--fuzz=0", name],
-            working_dir=patches.tree.basedir,
-            patches_dir=patches.patches_dir,
-            series_file=patches.series_file,
+            working_dir=package_dir,
+            patches_dir=PATCHES_DIR,
         )
     except QuiltError as e:
         return e.stdout.rstrip().endswith("can be reverse-applied")
@@ -74,28 +82,28 @@ def refresh_quilt_patches(
     #   And then run 'gbp pqm export' or similar
     # If not:
     #   Refresh patches against the new upstream revision
-    patches = QuiltPatches(local_tree, os.path.join(subpath, "debian/patches"))
-    patches.upgrade()
-    for name in patches.unapplied():
+    package_dir = local_tree.abspath(subpath)
+    patches_path = os.path.join(subpath, PATCHES_DIR)
+    series_path = os.path.join(patches_path, "series")
+    quilt_upgrade(package_dir)
+    for name in quilt_unapplied(package_dir, PATCHES_DIR):
         try:
-            patches.push(name, refresh=True)
+            quilt_push(package_dir, name, PATCHES_DIR, refresh=True)
         except QuiltError as e:
             lines = e.stdout.splitlines()
             m = re.match("Patch debian/patches/(.*) can be reverse-applied", lines[-1])
             if m:
                 assert m.group(1) == name
-                if not reverse_applies_exactly(patches, name):
+                if not reverse_applies_exactly(package_dir, name):
                     raise QuiltPatchDoesNotApply(name, e) from e
-                patches.delete(name, remove=True)
+                quilt_delete(package_dir, name, PATCHES_DIR, remove=True)
                 paths = [
                     "debian/patches/series",
                     "debian/patches/" + name,
                     "debian/changelog",
                 ]
-                if not patches.series():
+                if not quilt_series(local_tree, series_path):
                     # quilt leaves an empty series file behind
-                    patches_path = os.path.join(subpath, "debian/patches")
-                    series_path = os.path.join(patches_path, "series")
                     local_tree.remove([series_path], keep_files=True)
                     os.unlink(local_tree.abspath(series_path))
                     if not os.listdir(local_tree.abspath(patches_path)):
@@ -123,8 +131,8 @@ def refresh_quilt_patches(
                 assert m.group(1) == name
                 raise QuiltPatchDoesNotApply(name, e) from e
             raise QuiltPatchPushFailure(name, e) from e
-    if local_tree.has_filename(os.path.join(subpath, "debian/patches/series")):
-        patches.pop_all()
+    if local_tree.has_filename(series_path):
+        quilt_pop_all(package_dir, PATCHES_DIR)
     try:
         local_tree.commit(
             "Refresh patches.", committer=committer, allow_pointless=False
