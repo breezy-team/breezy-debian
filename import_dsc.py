@@ -57,6 +57,7 @@ from ...transport import (
     get_transport,
 )
 from ...tree import Tree
+from ...workingtree import PointlessMerge
 
 from .bzrtools_import import import_dir
 from .errors import (
@@ -1550,25 +1551,21 @@ class DistributionBranch:
                 self._fetch_upstream_to_branch(imported_revids)
             if self.branch.last_revision() != NULL_REVISION:
                 try:
-                    conflicts = self.tree.merge_from_branch(
-                        self.pristine_upstream_branch, merge_type=merge_type
+                    conflicts = merge_upstream_revision(
+                        self.tree,
+                        self.pristine_upstream_branch,
+                        self.pristine_upstream_branch.last_revision(),
+                        previous_revision=parents[None][0][0]
+                        if parents[None]
+                        else None,
+                        merge_type=merge_type,
                     )
                 except UnrelatedBranches:
-                    # Bug lp:515367 where the first upstream tarball is
-                    # missing a proper history link and a criss-cross merge
-                    # then recurses and finds no deeper ancestor.
-                    # Use the previous upstream import as the from revision
-                    if len(parents[None]) == 0:
-                        from_revision = NULL_REVISION
-                        from_subpath = ""
-                    else:
-                        from_revision, from_subpath = parents[None][0]
-                    if from_subpath:
-                        raise Exception("subpath not yet supported")
+                    # There is no previous upstream import to use as the base.
                     conflicts = self.tree.merge_from_branch(
                         self.pristine_upstream_branch,
                         merge_type=merge_type,
-                        from_revision=from_revision,
+                        from_revision=NULL_REVISION,
                     )
                 if not isinstance(conflicts, list):
                     conflicts = self.tree.conflicts()
@@ -1579,6 +1576,45 @@ class DistributionBranch:
                 self.tree.pull(self.pristine_upstream_branch)
             self.pristine_upstream_branch.tags.merge_to(self.branch.tags)
             return conflicts, imported_revids
+
+
+def merge_upstream_revision(
+    tree, branch, revision, previous_revision=None, merge_type=None
+):
+    """Merge an upstream release into a packaging tree.
+
+    The previous release does not have to be an ancestor of the new one, e.g.
+    if it was made from a stable branch. An older common ancestor would cause
+    conflicts in files that were only changed upstream, so the previous release
+    is used as the base if it is known.
+
+    Args:
+      tree: Packaging tree to merge into
+      branch: Branch with the upstream releases
+      revision: Revision of the release to merge
+      previous_revision: Revision of the release that the package is based on
+      merge_type: Merge type
+    Raises:
+      PointlessMerge: If the release has already been merged
+    """
+    if previous_revision is None:
+        return tree.merge_from_branch(
+            branch, to_revision=revision, merge_type=merge_type
+        )
+    with tree.lock_read(), branch.lock_read():
+        graph = tree.branch.repository.get_graph(branch.repository)
+        if graph.is_ancestor(revision, tree.last_revision()):
+            raise PointlessMerge()
+    conflicts = tree.merge_from_branch(
+        branch,
+        to_revision=revision,
+        from_revision=previous_revision,
+        merge_type=merge_type,
+    )
+    # Breezy doesn't record merges with a base that isn't a common ancestor.
+    if revision not in tree.get_parent_ids():
+        tree.add_parent_tree_id(revision)
+    return conflicts
 
 
 @contextmanager

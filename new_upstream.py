@@ -79,6 +79,7 @@ from .import_dsc import (
     UpstreamAlreadyImported,
     UpstreamBranchAlreadyMerged,
     CorruptUpstreamSourceFile,
+    merge_upstream_revision,
 )
 from .changelog import debcommit
 
@@ -1081,15 +1082,27 @@ def merge_upstream(  # noqa: C901
                 else:
                     upstream_revid = None
                 try:
+                    previous_revid, _subpath = pristine_tar_source.version_as_revisions(
+                        package, str(old_upstream_version)
+                    )[None]
+                except PackageVersionNotPresent:
+                    previous_revid = None
+                try:
                     try:
-                        conflicts = tree.merge_from_branch(
-                            pristine_tar_source.branch, to_revision=upstream_revid
+                        conflicts = merge_upstream_revision(
+                            tree,
+                            pristine_tar_source.branch,
+                            upstream_revid,
+                            previous_revision=previous_revid,
                         )
                     except NoCommits:
                         # Maybe it's somewhere in our history, but
                         # there isn't a viable upstream branch.
-                        conflicts = tree.merge_from_branch(
-                            tree.branch, to_revision=upstream_revid
+                        conflicts = merge_upstream_revision(
+                            tree,
+                            tree.branch,
+                            upstream_revid,
+                            previous_revision=previous_revid,
                         )
                 except PointlessMerge:
                     raise UpstreamAlreadyMerged(new_upstream_version)

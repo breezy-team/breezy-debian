@@ -33,6 +33,7 @@ from ....tests.features import (
     Feature,
     SymlinkFeature,
 )
+from ....workingtree import PointlessMerge
 
 from . import make_new_upstream_tarball_xz
 
@@ -41,6 +42,7 @@ from ..import_dsc import (
     DistributionBranchSet,
     UpstreamAlreadyImported,
     get_changelog_from_source,
+    merge_upstream_revision,
 )
 from ..upstream.pristinetar import (
     PristineTarDeltaTooLarge,
@@ -1936,6 +1938,77 @@ class DistributionBranchTests(BuilddebTestCase):
         self.assertEqual(upstream_rev, revtree.get_parent_ids()[1])
         # And the file has the new id in our tree
         self.assertEqual(b"a-id", tree.path2id("a"))
+
+    def _make_diverged_upstream(self):
+        """Create a package of 1.0, without the import of 1.0 in its history."""
+        self.requireFeature(PristineTarFeature)
+        upstream_tree = self.make_branch_and_tree("upstream", format="git")
+        self.build_tree_contents([("upstream/a", b"common\n")])
+        upstream_tree.add(["a"])
+        common = upstream_tree.commit("common")
+        self.build_tree_contents([("upstream/a", b"backported\n")])
+        old_rev = upstream_tree.commit("1.0")
+        tree = upstream_tree.controldir.sprout("package").open_workingtree()
+        tree.branch.tags.set_tag("upstream/1.0", old_rev)
+        tree.pull(upstream_tree.branch, overwrite=True, stop_revision=common)
+        self.build_tree(["package/debian/"])
+        self.build_tree_contents([("package/a", b"backported\n")])
+        self.build_tree_contents([("package/debian/rules", b"rules\n")])
+        tree.add(["debian", "debian/rules"])
+        tree.commit("Package 1.0")
+        upstream_tree.pull(upstream_tree.branch, overwrite=True, stop_revision=common)
+        self.build_tree_contents([("upstream/a", b"new\n")])
+        new_rev = upstream_tree.commit("2.0")
+        return tree, upstream_tree, old_rev, new_rev
+
+    def test_merge_upstream_diverged(self):
+        tree, upstream_tree, _old_rev, new_rev = self._make_diverged_upstream()
+        self.build_tree(["package-2.0/"])
+        self.build_tree_contents([("package-2.0/a", b"new\n")])
+        with tarfile.open("package_2.0.orig.tar.gz", "w:gz") as tf:
+            tf.add("package-2.0")
+        db = DistributionBranch(tree.branch, tree.branch, tree=tree)
+        dbs = DistributionBranchSet()
+        dbs.add_branch(db)
+        packaging_rev = tree.last_revision()
+        with tree.lock_write():
+            conflicts, imported = db.merge_upstream(
+                [(os.path.abspath("package_2.0.orig.tar.gz"), None)],
+                "package",
+                "2.0",
+                "1.0",
+                upstream_branch=upstream_tree.branch,
+                upstream_revisions={None: (new_rev, "")},
+            )
+        self.assertEqual([], list(conflicts))
+        self.assertFileEqual(b"new\n", "package/a")
+        self.assertFileEqual(b"rules\n", "package/debian/rules")
+        self.assertEqual([packaging_rev, imported[0][2]], tree.get_parent_ids())
+
+    def test_merge_upstream_revision_diverged(self):
+        tree, upstream_tree, old_rev, new_rev = self._make_diverged_upstream()
+        packaging_rev = tree.last_revision()
+        conflicts = merge_upstream_revision(
+            tree, upstream_tree.branch, new_rev, previous_revision=old_rev
+        )
+        self.assertEqual([], list(conflicts))
+        self.assertFileEqual(b"new\n", "package/a")
+        self.assertEqual([packaging_rev, new_rev], tree.get_parent_ids())
+
+    def test_merge_upstream_revision_already_merged(self):
+        tree, upstream_tree, old_rev, new_rev = self._make_diverged_upstream()
+        merge_upstream_revision(
+            tree, upstream_tree.branch, new_rev, previous_revision=old_rev
+        )
+        tree.commit("Merge 2.0")
+        self.assertRaises(
+            PointlessMerge,
+            merge_upstream_revision,
+            tree,
+            upstream_tree.branch,
+            new_rev,
+            previous_revision=old_rev,
+        )
 
     def test_import_upstream_with_upstream_subpath(self):
         self.requireFeature(PristineTarFeature)
