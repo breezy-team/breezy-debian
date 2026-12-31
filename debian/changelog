@@ -10,6 +10,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     root, which fails in user namespaces.
   * Speed up reconstructing upstream tarballs in git without pristine-tar data
     considerably, by using the time of the commit for all files.
+  * deb-new-upstream: Include the details from the dist command when reporting
+    that it failed.
   * deb-new-upstream: Support refreshing patches of packages in a
     subdirectory.
 
