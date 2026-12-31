@@ -206,6 +206,52 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             self.assertEqual(PORTED_PATCH.splitlines()[2:], f.read().splitlines()[4:])
         self.assertFileEqual(PORTED_CHANGELOG, "debian/changelog")
 
+    def test_subpath(self):
+        tree = self.make_branch_and_tree(".")
+        self.build_tree_contents(
+            [
+                ("sub/",),
+                ("sub/a", "old\n"),
+                ("sub/b", "b\n"),
+                ("sub/lines", LINES),
+                ("sub/debian/",),
+                ("sub/debian/changelog", CHANGELOG),
+                ("sub/debian/patches/",),
+                (
+                    "sub/debian/patches/series",
+                    "port.patch\ngone.patch\napplies.patch\n",
+                ),
+                ("sub/debian/patches/port.patch", LINES_PATCH),
+                ("sub/debian/patches/gone.patch", OTHER_PATCH),
+                ("sub/debian/patches/applies.patch", PATCH),
+            ]
+        )
+        tree.smart_add(["."])
+        old_revid = tree.commit("Old.", committer="Joe Example <joe@example.com>")
+        self.build_tree_contents([("sub/lines", NEW_LINES)])
+        tree.remove(["sub/b"], keep_files=False, force=True)
+        tree.commit("New.", committer="Joe Example <joe@example.com>")
+        with tree.lock_write():
+            refresh_quilt_patches(
+                tree,
+                committer="Joe Example <joe@example.com>",
+                old_tree=tree.branch.repository.revision_tree(old_revid),
+                subpath="sub",
+            )
+        with tree.lock_read():
+            self.assertEqual([], list(tree.iter_changes(tree.basis_tree())))
+        self.assertFileEqual("port.patch\napplies.patch\n", "sub/debian/patches/series")
+        self.assertFileEqual(NEW_LINES, "sub/lines")
+        self.assertFileEqual(
+            CHANGELOG.replace(
+                "release.\n",
+                "release.\n"
+                "  * Port patch port.patch to the new upstream version.\n"
+                "  * Drop patch gone.patch, no longer needed.\n",
+            ),
+            "sub/debian/changelog",
+        )
+
     def test_port_without_changelog_update(self):
         self.port_with_old_tree(update_changelog=False)
         self.assertFileEqual(CHANGELOG, "debian/changelog")
