@@ -165,7 +165,7 @@ def update_crate(
     ):
         raise NoNewCrateVersion(crate, old_version)
 
-    dropped: dict[str, str] = {}
+    changes: dict[str, str] = {}
     patches_path = tree.abspath(os.path.join(debian_path, "patches"))
     with tempfile.TemporaryDirectory() as td:
         if os.path.exists(os.path.join(patches_path, "series")):
@@ -189,7 +189,7 @@ def update_crate(
                 )
 
             with PatchMerger(unpack_old, old_patches(tree, subpath)) as merger:
-                dropped = refresh_patches(patches_path, source_dir, merger)
+                changes = refresh_patches(patches_path, source_dir, merger)
         # This adds a changelog entry and updates the other generated files.
         run_debcargo(
             "package",
@@ -209,8 +209,8 @@ def update_crate(
             entry.version = Version(
                 f"{entry.version.upstream_version}-{debian_revision}"
             )
-        for name, reason in dropped.items():
-            editor.add_entry([f"Drop patch {name}, {reason}."])
+        for line in changes.values():
+            editor.add_entry([line])
     tree.smart_add([tree.abspath(debian_path)])
     tree.commit(
         f"{crate}: New upstream release {new_version}.",
