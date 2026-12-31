@@ -25,6 +25,7 @@ from typing import Any
 
 import tomlkit
 from merge3 import Merge3
+from patiencediff import PatienceSequenceMatcher
 from tomlkit.exceptions import TOMLKitError
 
 from ...merge import PerFileMerger
@@ -43,7 +44,7 @@ class TomlFileMerger(PerFileMerger):
 
     def merge_matching(self, params):
         sides = (params.base_lines, params.this_lines, params.other_lines)
-        by_line = Merge3(*sides)
+        by_line = Merge3(*sides, sequence_matcher=PatienceSequenceMatcher)
         if not any(region[0] == "conflict" for region in by_line.merge_regions()):
             return "not_applicable", None
         try:
