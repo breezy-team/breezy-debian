@@ -134,6 +134,7 @@ def load_tests(loader, basic_tests, pattern):
         "test_quilt_refresh",
         "test_repack_tarball_extra",
         "test_revspec",
+        "test_run_dist_command",
         "test_source_distiller",
         "test_upstream",
         "test_upstream_uscan",

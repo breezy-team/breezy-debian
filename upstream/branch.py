@@ -803,8 +803,8 @@ class LazyUpstreamBranchSource(UpstreamBranchSource):
 class DistCommandFailed(BzrError):
     _fmt = "Dist command failed to produce a tarball: %(error)s"
 
-    def __init__(self, error, kind=None):
-        super().__init__(error=error, kind=kind)
+    def __init__(self, error, kind=None, details=None):
+        super().__init__(error=error, kind=kind, details=details)
 
 
 def _dupe_vcs_tree(tree, directory):
@@ -851,7 +851,9 @@ def run_dist_command(
                 with open(env["DIST_RESULT"]) as f:
                     result = json.load(f)
                 raise DistCommandFailed(
-                    result["description"], result["result_code"]
+                    result["description"],
+                    result["result_code"],
+                    result.get("details"),
                 ) from e
             except FileNotFoundError as ex:
                 raise DistCommandFailed(str(e)) from ex

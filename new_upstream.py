@@ -1718,6 +1718,7 @@ def main(argv=None):
             report_fatal(
                 e.kind or "dist-command-failed",
                 e.error,
+                details=e.details,
                 transient=False,
                 stage=("dist",),
             )
