@@ -170,6 +170,22 @@ class PatchMergerTests(TestCaseInTempDir):
         )
         self.assertEqual("new: conflicting changes", str(e))
 
+    def test_add_copy_that_upstream_changed(self):
+        source = "".join(f"line {i}\n" for i in range(30))
+        self.build_tree_contents([("old/",), ("old/source", source)])
+        # Files are only seen as a copy if the original changes as well.
+        patch = (
+            b"--- a/source\n+++ b/source\n@@ -1 +1,2 @@\n+first\n line 0\n"
+            b"--- /dev/null\n+++ b/copy\n@@ -0,0 +1,30 @@\n"
+        ) + b"".join(b"+%s\n" % line for line in source.encode().splitlines())
+        e = self.assertRaises(
+            PatchMergeConflict,
+            self.merge,
+            patch,
+            {"source": source, "copy": source.replace("line 5\n", "fixed\n")},
+        )
+        self.assertEqual("copy: conflicting changes", str(e))
+
     def test_moved(self):
         e = self.assertRaises(
             PatchMergeConflict, self.merge, self.PATCH, {"file.py": "contents\n"}
