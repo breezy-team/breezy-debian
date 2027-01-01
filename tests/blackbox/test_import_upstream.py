@@ -198,3 +198,30 @@ class TestImportUpstream(TestBaseImportDsc):
             upstream_branch.last_revision(),
             tree.branch.tags.lookup_tag("v%s" % self.upstream_version),
         )
+
+    def test_import_upstream_prior_tarball_from_subdir(self):
+        self.make_upstream_tarball()
+        tree = self.make_workingdir()
+        self.run_bzr(
+            [
+                "import-upstream",
+                self.upstream_version,
+                "../%s" % self.upstream_tarball_name,
+            ],
+            working_dir="working",
+        )
+        new_version = "0.2"
+        self.make_upstream_tarball(new_version)
+        self.run_bzr(
+            [
+                "import-upstream",
+                new_version,
+                "../../%s"
+                % self._upstream_tarball_name(self.package_name, new_version),
+            ],
+            working_dir="working/debian",
+        )
+        tree.lock_read()
+        self.addCleanup(tree.unlock)
+        revtree = self.assertHasImportArtifacts(tree, new_version)
+        self.assertUpstreamContentAndFileIdFromTree(revtree, tree)
