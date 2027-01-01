@@ -188,6 +188,13 @@ class NoopChangesOnly(Exception):
         )
 
 
+class UnsupportedGitAttributes(Exception):
+    def __init__(self):
+        super().__init__(
+            "Tree contains .gitattributes which may impact imports and are unsupported"
+        )
+
+
 class NoMissingVersions(Exception):
     def __init__(self, vcs_version, archive_version):
         self.vcs_version = vcs_version
@@ -284,6 +291,7 @@ def import_uncommitted(
     tree_version: Optional[Version] = None,
     merge_unreleased: bool = True,
     skip_noop: bool = True,
+    force_git_attributes: bool = False,
 ) -> list[tuple[str, Version, RevisionID]]:
     with contextlib.ExitStack() as es:
         es.enter_context(apt)
@@ -298,6 +306,13 @@ def import_uncommitted(
         missing_versions = find_missing_versions(archive_cl, tree_version)
         if len(missing_versions) == 0:
             raise NoMissingVersions(tree_version, archive_cl.version)
+        # See https://salsa.debian.org/jelmer/janitor.debian.net/-/issues/74
+        if (
+            not force_git_attributes
+            and hasattr(tree.branch.repository, "_git")
+            and contains_git_attributes(tree, subpath)
+        ):
+            raise UnsupportedGitAttributes
         note("Missing versions: %s", ", ".join(map(str, missing_versions)))
 
         ret = []
@@ -531,17 +546,6 @@ def main(argv=None):
             )
             return 1
 
-    if not args.force_git_attributes and hasattr(local_tree.branch.repository, "_git"):
-        # See https://salsa.debian.org/jelmer/janitor.debian.net/-/issues/74
-        if contains_git_attributes(local_tree, subpath):
-            report_fatal(
-                "unsupported-git-attributes",
-                "Tree contains .gitattributes which may impact imports and "
-                "are unsupported",
-                hint="Run with --force-git-attributes to ignore",
-            )
-            return 1
-
     try:
         ret = import_uncommitted(
             local_tree,
@@ -552,7 +556,15 @@ def main(argv=None):
             tree_version=tree_version,
             merge_unreleased=not args.no_merge_unreleased,
             skip_noop=not args.no_skip_noop,
+            force_git_attributes=args.force_git_attributes,
         )
+    except UnsupportedGitAttributes as e:
+        report_fatal(
+            "unsupported-git-attributes",
+            str(e),
+            hint="Run with --force-git-attributes to ignore",
+        )
+        return 1
     except AptSourceError as e:
         if isinstance(e.reason, list):
             reason = e.reason[-1]
