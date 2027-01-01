@@ -121,6 +121,7 @@ def load_tests(loader, basic_tests, pattern):
         "test_extract",
         "test_hooks",
         "test_import_dsc",
+        "test_import_uncommitted",
         "test_merge_changelog",
         "test_merge_package",
         "test_merge_upstream",
