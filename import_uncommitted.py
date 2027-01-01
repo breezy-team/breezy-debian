@@ -234,16 +234,26 @@ class UnreleasedChangesSinceTreeVersion(Exception):
         super().__init__("there are unreleased changes since %s" % tree_version)
 
 
-def find_missing_versions(archive_cl: Version, tree_version: Version) -> list[Version]:
+def find_missing_versions(
+    archive_cl: Changelog,
+    tree_version: Optional[Version],
+    tree_cl: Optional[Changelog] = None,
+) -> list[Version]:
     missing_versions: list[Version] = []
     for block in archive_cl:
         if tree_version is not None and block.version == tree_version:
-            break
+            return missing_versions
         missing_versions.append(block.version)
-    else:
-        if tree_version is not None:
-            raise TreeVersionNotInArchiveChangelog(tree_version)
-    return missing_versions
+    if tree_version is None:
+        return missing_versions
+    # The tree can have versions that were never uploaded, or not to this suite.
+    if tree_cl is not None and any(
+        block.version == archive_cl.version
+        and not distribution_is_unreleased(block.distributions)
+        for block in tree_cl
+    ):
+        return []
+    raise TreeVersionNotInArchiveChangelog(tree_version)
 
 
 def is_noop_upload(tree, basis_tree=None, subpath=""):
@@ -292,6 +302,7 @@ def import_uncommitted(
     merge_unreleased: bool = True,
     skip_noop: bool = True,
     force_git_attributes: bool = False,
+    tree_cl: Optional[Changelog] = None,
 ) -> list[tuple[str, Version, RevisionID]]:
     with contextlib.ExitStack() as es:
         es.enter_context(apt)
@@ -303,7 +314,7 @@ def import_uncommitted(
         [subdir] = [e.path for e in os.scandir(archive_source) if e.is_dir()]
         with open(os.path.join(subdir, "debian", "changelog")) as f:
             archive_cl = Changelog(f)
-        missing_versions = find_missing_versions(archive_cl, tree_version)
+        missing_versions = find_missing_versions(archive_cl, tree_version, tree_cl)
         if len(missing_versions) == 0:
             raise NoMissingVersions(tree_version, archive_cl.version)
         # See https://salsa.debian.org/jelmer/janitor.debian.net/-/issues/74
@@ -557,6 +568,7 @@ def main(argv=None):
             merge_unreleased=not args.no_merge_unreleased,
             skip_noop=not args.no_skip_noop,
             force_git_attributes=args.force_git_attributes,
+            tree_cl=tree_cl,
         )
     except UnsupportedGitAttributes as e:
         report_fatal(

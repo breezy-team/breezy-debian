@@ -46,6 +46,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     subdirectory.
   * deb-new-upstream: Merge based on the previous upstream release, rather than
     on an older release if the history of the packaging doesn't include it.
+  * deb-import-uncommitted: Report that there is nothing to do, rather than
+    fail, if the tree has versions that are newer than the archive.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
