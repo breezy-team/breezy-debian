@@ -796,6 +796,9 @@ class DistributionBranch:
                     break
         real_parents = [(p[2], p[3]) for p in parents]
         if need_upstream_parent:
+            if tarballs and not self.pristine_upstream_source.component_revisions:
+                # git keeps the components in the main revision, with no tag
+                tarballs = [tb for tb in tarballs if tb[1] is None]
             upstream_revids = self.pristine_upstream_source.version_as_revisions(
                 package, version.upstream_version, tarballs
             )
@@ -867,9 +870,21 @@ class DistributionBranch:
         )
         other_branches = self.get_other_branches()
         ret = []
-        for tarball, component, md5 in upstream_tarballs:
-            parents = upstream_parents.get(component, [])
-            if upstream_revisions is not None:
+        component_revisions = self.pristine_upstream_source.component_revisions
+        # The main revision holds each component in its subdirectory, so that
+        # merging it brings in the whole source. It comes last, so that it can
+        # list the component revisions as parents.
+        component_parents = []
+        for tarball, component, md5 in sorted(
+            upstream_tarballs, key=lambda tb: tb[1] is None
+        ):
+            if component is not None and not component_revisions:
+                continue
+            parents = list(upstream_parents.get(component, []))
+            if component is None:
+                parents.extend(component_parents)
+            # An upstream branch only holds the tree of the main tarball
+            if upstream_revisions is not None and component is None:
                 revid, subpath = upstream_revisions[component]
             else:
                 revid = None
@@ -878,9 +893,8 @@ class DistributionBranch:
                 o.pristine_upstream_branch.basis_tree() for o in other_branches
             ]
             target_tree = None
-            if upstream_branch is not None:
+            if upstream_branch is not None and component is None:
                 if revid is None:
-                    # FIXME: This is wrong for component tarballs
                     revid = upstream_branch.last_revision()
                 try:
                     self.pristine_upstream_branch.fetch(upstream_branch, revid)
@@ -928,10 +942,6 @@ class DistributionBranch:
                 )
             finally:
                 self_tree.unlock()
-            if component is None:
-                exclude = [tb[1] for tb in upstream_tarballs if tb[1] is not None]
-            else:
-                exclude = []
             (tag, revid, pristine_tar_imported) = (
                 self.pristine_upstream_source.import_component_tarball(
                     package,
@@ -943,7 +953,6 @@ class DistributionBranch:
                     tarball,
                     author=author,
                     timestamp=timestamp,
-                    exclude=exclude,
                     force_pristine_tar=force_pristine_tar,
                     committer=committer,
                     files_excluded=files_excluded,
@@ -954,6 +963,23 @@ class DistributionBranch:
             ret.append((component, tag, revid, pristine_tar_imported, ""))
             self.branch.fetch(self.pristine_upstream_branch)
             self.branch.tags.set_tag(tag, revid)
+            if component is not None:
+                component_parents.append((revid, ""))
+        if not component_revisions:
+            for tarball, component, md5 in upstream_tarballs:
+                if component is None:
+                    continue
+                pristine_tar_imported = (
+                    self.pristine_upstream_source.import_component_subdir(
+                        self.pristine_upstream_tree,
+                        revid,
+                        component,
+                        tarball,
+                        force_pristine_tar=force_pristine_tar,
+                        committer=committer,
+                    )
+                )
+                ret.append((component, tag, revid, pristine_tar_imported, component))
         return ret
 
     def import_upstream_tarballs(
