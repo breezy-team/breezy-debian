@@ -32,15 +32,6 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build deb-new-upstream image
-        uses: docker/build-push-action@v7
-        with:
-          file: "Dockerfile.deb-new-upstream"
-          tags: |
-            ghcr.io/breezy-team/deb-new-upstream:latest
-          # build on feature branches, push only on main branch
-          push: ${{ github.ref == 'refs/heads/master' }}
-
       - name: Build deb-auto-backport image
         uses: docker/build-push-action@v7
         with:

@@ -30,14 +30,12 @@ testsuite:
 check:: ruff
 
 ruff:
-	ruff check . scripts/deb-*
+	ruff check .
 
 mypy:
 	BRZ_PLUGINS_AT=debian@$(shell pwd) mypy -p breezy.plugins.debian
 
 docker:
-	buildah build -t ghcr.io/breezy-team/deb-new-upstream:latest -f Dockerfile.deb-new-upstream .
-	buildah push ghcr.io/breezy-team/deb-new-upstream:latest
 	buildah build -t ghcr.io/breezy-team/deb-auto-backport:latest -f Dockerfile.deb-auto-backport .
 	buildah push ghcr.io/breezy-team/deb-auto-backport:latest
 	buildah build -t ghcr.io/breezy-team/deb-move-orphaned:latest -f Dockerfile.deb-move-orphaned .

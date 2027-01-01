@@ -1,3 +1,10 @@
+breezy-debian (2.8.82) unstable; urgency=medium
+
+  The deb-new-upstream command has moved to the debian-codemods package.
+  Install debian-codemods if you use it.
+
+ -- Jelmer Vernooĳ <jelmer@debian.org>  Fri, 01 Jan 2027 16:30:00 +0000
+
 bzr-builddeb (2.8.1) precise; urgency=low
 
   The 'bzr merge-package' command is now deprecated, and its
