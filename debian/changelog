@@ -14,6 +14,7 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     that it failed.
   * deb-new-upstream: Support refreshing patches of packages in a
     subdirectory.
+  * Drop deb-new-upstream, which has moved to the debian-codemods package.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 
