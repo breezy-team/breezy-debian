@@ -23,6 +23,8 @@ from breezy.tests.scenarios import (
     multiply_scenarios,
 )
 
+from ....git.workingtree import GitWorkingTree
+from ....tests import TestNotApplicable
 from ..bzrtools_import import import_dir
 from .. import tests
 
@@ -232,3 +234,22 @@ class ImportArchiveTests(tests.TestCaseWithTransport):
                 ["", "not-excluded"],
                 sorted([tree.id2path(i) for i in tree.all_file_ids()]),
             )
+
+    def test_replaces_submodule(self):
+        tree = self.make_branch_and_tree("tree")
+        if not isinstance(tree, GitWorkingTree):
+            raise TestNotApplicable("only git has submodules")
+        submodule = self.make_branch_and_tree("tree/sub")
+        self.build_tree(["tree/sub/README", "tree/sub/old/", "tree/sub/old/a"])
+        submodule.add(["README", "old", "old/a"])
+        submodule.commit("Initial commit")
+        tree.add_reference(submodule)
+        tree.commit("Add submodule")
+        self.build_tree_contents(
+            [("source/",), ("source/sub/",), ("source/sub/README", b"new\n")]
+        )
+        import_dir(tree, "source")
+        with tree.lock_read():
+            self.assertEqual({"", "sub", "sub/README"}, set(tree.all_versioned_paths()))
+        self.assertFileEqual(b"new\n", "tree/sub/README")
+        self.assertPathDoesNotExist("tree/sub/old")

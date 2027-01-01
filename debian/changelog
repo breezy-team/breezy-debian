@@ -50,6 +50,8 @@ breezy-debian (2.8.82) UNRELEASED; urgency=medium
     fail, if the tree has versions that are newer than the archive.
   * deb-import-uncommitted: Import the upstream version of the tree from the
     archive if it is missing from the branch.
+  * Support importing upstream versions that replace a submodule with its
+    contents.
 
  -- Jelmer Vernooĳ <jelmer@debian.org>  Sat, 14 Mar 2026 19:38:37 +0000
 

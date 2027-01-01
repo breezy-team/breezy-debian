@@ -3,6 +3,7 @@
 
 """Import upstream source into a branch"""
 
+import os
 from contextlib import ExitStack
 
 from io import BytesIO
@@ -123,12 +124,20 @@ def _import_archive(
     prefix = common_directory(names_of_files(archive_file))
     with tree.transform() as tt:
         removed = set()
+        references = set()
         for path, entry in tree.iter_entries_by_dir():
             if entry.parent_id is None:
                 continue
             trans_id = tt.trans_id_tree_path(path)
             tt.delete_contents(trans_id)
             removed.add(path)
+            if entry.kind == "tree-reference":
+                references.add(path)
+                # Its files aren't part of this tree, but would be in the way.
+                for dirpath, dirnames, filenames in os.walk(tree.abspath(path)):
+                    for name in dirnames + filenames:
+                        child = tree.relpath(pathjoin(dirpath, name))
+                        tt.delete_contents(tt.trans_id_tree_path(child))
 
         added = set()
         implied_parents = set()
@@ -222,6 +231,8 @@ def _import_archive(
                 )
                 executable = (member.mode & 0o111) != 0
                 tt.set_executability(executable, trans_id)
+            elif member.isdir() and relative_path in references:
+                tt.create_directory(trans_id)
             elif member.isdir():
                 do_directory(tt, trans_id, tree, relative_path, path)
             elif member.issym():
@@ -234,7 +245,10 @@ def _import_archive(
                 continue
             trans_id = tt.trans_id_tree_path(relative_path)
             path = tree.abspath(relative_path)
-            do_directory(tt, trans_id, tree, relative_path, path)
+            if relative_path in references:
+                tt.create_directory(trans_id)
+            else:
+                do_directory(tt, trans_id, tree, relative_path, path)
             if tt.tree_file_id(trans_id) is None:
                 found = False
                 for other_tree in file_ids_from:
