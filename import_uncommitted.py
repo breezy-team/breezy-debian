@@ -49,9 +49,11 @@ from breezy.transport import NoSuchFile
 from breezy.workingtree import WorkingTree
 
 from debian.changelog import Changelog, Version
+from debian.deb822 import Dsc
 
 from .changelog import debcommit
 from .directory import vcs_git_url_to_bzr_url
+from .extract import extract
 from .info import versions_dict
 from .upstream import PackageVersionNotPresent
 from .import_dsc import (
@@ -292,6 +294,31 @@ def is_noop_upload(tree, basis_tree=None, subpath=""):
     return str(new_cl) == str(old_cl)
 
 
+def import_upstream_from_snapshot(
+    db: DistributionBranch, source_name: str, version: Version, output_dir: str
+) -> None:
+    """Import just the upstream part of a version that was in the archive.
+
+    :raise TreeUpstreamVersionMissing: if the archive doesn't have it either
+    """
+    try:
+        dsc_path = download_snapshot(source_name, version, output_dir)
+    except SnapshotMissing as e:
+        raise TreeUpstreamVersionMissing(version.upstream_version) from e
+    with open(dsc_path, "rb") as f:
+        dsc = Dsc(f)
+    with extract(dsc_path, dsc) as extractor:
+        if extractor.extracted_upstream is None:
+            raise TreeUpstreamVersionMissing(version.upstream_version)
+        db.import_upstream(
+            extractor.extracted_upstream,
+            source_name,
+            version.upstream_version,
+            {},
+            extractor.upstream_tarballs,
+        )
+
+
 def import_uncommitted(
     tree: Tree,
     subpath: str,
@@ -349,22 +376,26 @@ def import_uncommitted(
         else:
             merge_into = None
 
+        upstream_dir = es.enter_context(tempfile.TemporaryDirectory())
+        output_dir = es.enter_context(tempfile.TemporaryDirectory())
         applied_patches = tree.has_filename(".pc/applied-patches")
         if tree_version and tree_version.debian_revision:
             try:
                 upstream_tips = db.pristine_upstream_source.version_as_revisions(
                     source_name, tree_version.upstream_version
                 )
-            except PackageVersionNotPresent as e:
-                raise TreeUpstreamVersionMissing(tree_version.upstream_version) from e
+            except PackageVersionNotPresent:
+                note(
+                    "Importing upstream version %s from the archive.",
+                    tree_version.upstream_version,
+                )
+                db.create_empty_upstream_tree(upstream_dir)
+                import_upstream_from_snapshot(db, source_name, tree_version, output_dir)
             else:
                 note("Extracting upstream version %s.", tree_version.upstream_version)
-                upstream_dir = es.enter_context(tempfile.TemporaryDirectory())
                 db.extract_upstream_tree(upstream_tips, upstream_dir)
         else:
-            upstream_dir = es.enter_context(tempfile.TemporaryDirectory())
             db.create_empty_upstream_tree(upstream_dir)
-        output_dir = es.enter_context(tempfile.TemporaryDirectory())
         last_revid = db.tree.last_revision()
         for version in reversed(missing_versions):
             try:

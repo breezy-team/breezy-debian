@@ -123,6 +123,7 @@ def load_tests(loader, basic_tests, pattern):
         "test_hooks",
         "test_import_dsc",
         "test_import_uncommitted",
+        "test_import_uncommitted_upstream",
         "test_import_uncommitted_versions",
         "test_merge_changelog",
         "test_merge_package",
