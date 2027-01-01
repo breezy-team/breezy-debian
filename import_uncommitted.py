@@ -385,8 +385,9 @@ def import_uncommitted(
                     source_name, tree_version.upstream_version
                 )
             except PackageVersionNotPresent:
-                note(
-                    "Importing upstream version %s from the archive.",
+                warning(
+                    "No tag for upstream version %s in the branch; "
+                    "importing it from the archive.",
                     tree_version.upstream_version,
                 )
                 db.create_empty_upstream_tree(upstream_dir)
