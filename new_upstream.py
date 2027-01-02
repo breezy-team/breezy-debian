@@ -118,6 +118,7 @@ from .util import (
 )
 
 from .upstream import (
+    AptSource,
     TarfileSource,
     MissingUpstreamTarball,
     PackageVersionNotPresent,
@@ -821,6 +822,8 @@ def unpack_upstream(
         [
             get_pristine_tar_source(tree, tree.branch),
             UScanSource.from_tree(tree, subpath),
+            # Upstream may no longer have older versions.
+            AptSource(),
         ]
     )
     with tempfile.TemporaryDirectory() as td:

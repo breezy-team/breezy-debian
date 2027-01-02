@@ -31,6 +31,7 @@ from ..quilt_refresh import (
     refresh_patches,
     refresh_quilt_patches,
 )
+from ..upstream import MissingUpstreamTarball
 
 quilt_feature = ExecutableFeature("quilt")
 
@@ -365,3 +366,24 @@ class RefreshQuiltPatchesTests(TestCaseWithTransport):
             {"applied.patch": "Drop patch applied.patch, applied upstream."}, changes
         )
         self.assertFileEqual("applies.patch\n", "debian/patches/series")
+
+    def test_old_version_is_gone(self):
+        tree = self.make_tree({"port.patch": LINES_PATCH})
+        self.build_tree_contents([("new/",), ("new/lines", NEW_LINES)])
+
+        def unpack_old(directory):
+            raise MissingUpstreamTarball("blah", "0.1")
+
+        with PatchMerger(unpack_old, old_patches(tree)) as m:
+            e = self.assertRaises(
+                QuiltPatchPortFailure,
+                refresh_patches,
+                "debian/patches",
+                os.path.abspath("new"),
+                m,
+            )
+        self.assertEqual("port.patch", e.patch_name)
+        self.assertEqual(
+            "Unable to find the needed upstream tarball for package blah, version 0.1.",
+            e.reason,
+        )

@@ -44,6 +44,7 @@ from breezy.plugins.quilt.wrapper import (
 )
 
 from .patch_merge import PatchMergeConflict, PatchMerger
+from .upstream import MissingUpstreamTarball
 
 PATCHES_DIR = "debian/patches"
 
@@ -227,7 +228,7 @@ def _ported(name: str) -> str:
 def _port_patch(merger: PatchMerger, name: str, source_dir: str) -> Optional[bytes]:
     try:
         contents = merger.merge(name, source_dir)
-    except PatchMergeConflict as e:
+    except (PatchMergeConflict, MissingUpstreamTarball) as e:
         raise QuiltPatchPortFailure(name, str(e)) from e
     if contents is not None:
         logging.info("Ported %s to the new version.", name)
