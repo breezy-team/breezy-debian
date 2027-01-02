@@ -80,6 +80,7 @@ from ....tests.features import (
     SymlinkFeature,
     ModuleAvailableFeature,
 )
+from ....workingtree import WorkingTree
 
 
 class RecursiveCopyTests(TestCaseInTempDir):
@@ -771,6 +772,19 @@ class ExportWithNestedTests(TestCaseWithTransport):
             export_with_nested(t, name, format="dir")
             self.assertEqual({"a", "sub"}, set(os.listdir(name)) - {".gitmodules"})
             self.assertEqual([], os.listdir(name + "/sub"))
+
+    def test_missing_submodule_in_submodule(self):
+        tree = self.make_tree_with_submodule()
+        inner = self.make_branch_and_tree("tree/sub/inner", format="git")
+        inner.commit("Initial commit")
+        submodule = WorkingTree.open("tree/sub")
+        submodule.add_reference(inner)
+        submodule.commit("Add submodule")
+        shutil.rmtree("tree/sub/inner")
+        os.mkdir("tree/sub/inner")
+        export_with_nested(tree, "export", format="dir")
+        self.assertEqual({"a", "sub"}, set(os.listdir("export")) - {".gitmodules"})
+        self.assertEqual([], os.listdir("export/sub"))
 
 
 class SourceFormatTests(TestCaseWithTransport):

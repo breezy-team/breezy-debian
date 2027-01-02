@@ -914,7 +914,10 @@ def detect_version_kind(upstream_version):
 def _nested_trees_available(tree):
     try:
         for path in tree.iter_references():
-            tree.get_nested_tree(path)
+            nested = tree.get_nested_tree(path)
+            with nested.lock_read():
+                if not _nested_trees_available(nested):
+                    return False
     except MissingNestedTree as e:
         # Like "git archive", and thus the tarballs on e.g. GitHub.
         warning("%s Leaving out the contents of submodules.", e)
